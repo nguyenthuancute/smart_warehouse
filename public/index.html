@@ -14,66 +14,135 @@
         <header id="app-header">
             <h1>4-WAYS SHUTTLE PALLET DASHBOARD</h1>
             <div class="header-controls">
-                <button id="btn-settings" class="btn-mode">Cài đặt</button>
-                <div id="mode-switcher"><button class="btn-mode active" id="btn-mode-3d">3D</button></div>
+                <div id="mode-switcher">
+                    <button class="btn-mode" id="btn-mode-trad">Kho Truyền Thống</button>
+                    <button class="btn-mode active" id="btn-mode-shuttle">Kho 4-Way Shuttle</button>
+                </div>
+                <button id="btn-settings" class="btn-mode">Bảng điều khiển</button>
             </div>
         </header>
+
         <main id="viewport">
-            <div id="floating-panel">
-                <div class="panel-header"><h3>Bảng điều khiển</h3><button id="btn-close-panel">✕</button></div>
+            <div id="floating-panel" style="display: flex;">
+                <div class="panel-header">
+                    <h3>So sánh & Điều khiển 3D</h3>
+                    <button id="btn-close-panel">✕</button>
+                </div>
                 <div class="panel-content">
-                    <div class="panel-section" id="config-section">
-                        <h2 class="collapsible active">Cấu hình Kho (m)</h2>
-                        <div class="collapsible-content" style="max-height:none">
+                    <!-- 1. Bảng so sánh trực tiếp 2 mô hình -->
+                    <div class="panel-section">
+                        <h2 class="collapsible active">So sánh Hiệu suất Kho</h2>
+                        <div class="collapsible-content" style="max-height: fit-content;">
+                            <table class="compare-table">
+                                <thead>
+                                    <tr>
+                                        <th>Tiêu chí</th>
+                                        <th>Truyền thống</th>
+                                        <th>4-Way Shuttle</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="kpi-tbody">
+                                    <tr><td>Sức chứa (Pallet)</td><td id="kpi-trad-cap">-</td><td id="kpi-shuttle-cap" class="highlight-val">-</td></tr>
+                                    <tr><td>Mật độ mặt bằng</td><td id="kpi-trad-den">-</td><td id="kpi-shuttle-den" class="highlight-val">-</td></tr>
+                                    <tr><td>Tỷ lệ lối đi</td><td>~55%</td><td class="highlight-val">~18%</td></tr>
+                                    <tr><td>Tự động hóa</td><td>Xe nâng tay/điện</td><td class="highlight-val">Shuttle + Thang nâng</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- 2. Khám phá thành phần (Hotspots) -->
+                    <div class="panel-section" id="explore-section">
+                        <h2 class="collapsible active">Khám phá Hệ thống</h2>
+                        <div class="collapsible-content" style="max-height: fit-content;">
+                            <div class="chip-grid" id="explore-buttons">
+                                <button class="chip-btn" data-focus="rack">1. Kệ hàng</button>
+                                <button class="chip-btn" data-focus="shuttle">2. Xe Shuttle</button>
+                                <button class="chip-btn" data-focus="aisle">3. Đường chính</button>
+                                <button class="chip-btn" data-focus="lift">4. Thang nhập/xuất</button>
+                                <button class="chip-btn" data-focus="conveyor">5. Băng tải</button>
+                                <button class="chip-btn" data-focus="forklift">6. Xe nâng dock</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 3. Góc nhìn & Bám theo Shuttle -->
+                    <div class="panel-section">
+                        <h2 class="collapsible active">Góc nhìn & Theo dõi</h2>
+                        <div class="collapsible-content" style="max-height: fit-content;">
+                            <div class="chip-grid">
+                                <button class="chip-btn active" data-cam="overview">Toàn cảnh</button>
+                                <button class="chip-btn" data-cam="top">Từ trên xuống</button>
+                                <button class="chip-btn shuttle1-tag" data-cam="shuttle1">Bám Shuttle 1</button>
+                                <button class="chip-btn shuttle2-tag" data-cam="shuttle2">Bám Shuttle 2</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 4. Lọc theo Tầng & Nhập/Xuất mô phỏng -->
+                    <div class="panel-section" id="sim-controls-section">
+                        <h2 class="collapsible active">Tầng & Nhập / Xuất</h2>
+                        <div class="collapsible-content" style="max-height: fit-content;">
                             <div class="form-group">
-                                <label>Dài - Rộng (theo layout) - Cao:</label>
-                                <div class="input-group">
-                                    <input type="number" id="inpL" placeholder="X" readonly>
-                                    <input type="number" id="inpW" placeholder="Z" readonly>
-                                    <input type="number" id="inpH" placeholder="Y" value="8" min="3" max="30">
+                                <label>Hiển thị đến tầng:</label>
+                                <div class="tier-bar" id="tier-buttons">
+                                    <button class="tier-btn active" data-tier="all">Tất cả</button>
+                                    <button class="tier-btn" data-tier="1">1</button>
+                                    <button class="tier-btn" data-tier="2">2</button>
+                                    <button class="tier-btn" data-tier="3">3</button>
+                                    <button class="tier-btn" data-tier="4">4</button>
+                                    <button class="tier-btn" data-tier="5">5</button>
+                                    <button class="tier-btn" data-tier="6">6</button>
+                                </div>
+                            </div>
+                            <div class="chip-grid" style="margin-top: 8px;">
+                                <button class="btn-primary" id="btn-inbound">+ Nhập Pallet</button>
+                                <button class="btn-secondary" id="btn-outbound">- Xuất Pallet</button>
+                            </div>
+                            <div class="form-group" style="margin-top: 8px;">
+                                <label>Tốc độ mô phỏng:</label>
+                                <div class="tier-bar" id="speed-buttons">
+                                    <button class="tier-btn active" data-speed="1">1x</button>
+                                    <button class="tier-btn" data-speed="2">2x</button>
+                                    <button class="tier-btn" data-speed="4">4x</button>
                                 </div>
                             </div>
                         </div>
                     </div>
-                    <div class="panel-section" id="racks-section">
-                        <h2 class="collapsible active">Quản lý Kệ hàng</h2>
-                        <div class="collapsible-content" style="max-height:none">
+
+                    <!-- 5. Cấu hình kích thước kho & Thêm kệ tùy chỉnh -->
+                    <div class="panel-section" id="config-section">
+                        <h2 class="collapsible">Cấu hình Kho & Kệ tùy chỉnh</h2>
+                        <div class="collapsible-content">
                             <div class="form-group">
-                                <label>Số cột - Số hàng - Số tầng - Cao/tầng (m):</label>
+                                <label>Kích thước kho (D-R-C mét):</label>
                                 <div class="input-group">
-                                    <input type="number" id="rackC" value="4" min="1" max="12">
-                                    <input type="number" id="rackR" value="10" min="1" max="30">
-                                    <input type="number" id="rackT" value="4" min="1" max="10">
-                                    <input type="number" id="rackTH" value="1.5" step="0.1" min="0.5" max="3">
+                                    <input type="number" id="inpL" value="24" placeholder="Dài">
+                                    <input type="number" id="inpW" value="18" placeholder="Rộng">
+                                    <input type="number" id="inpH" value="8" placeholder="Cao">
                                 </div>
                             </div>
-                            <button id="btn-add-rack" class="btn-secondary">+ Thêm Kệ</button>
-                            <button id="btn-load-layout" class="btn-secondary" style="margin-top:6px">↺ Nạp lại layout kho</button>
-                            <label style="display:block;margin:10px 0 6px;font-size:.85em"><input type="checkbox" id="chk-drag"> Cho phép kéo kệ</label>
-                            <div class="upload-section" style="margin-top: 15px; padding-top: 15px; border-top: 1px solid #ccc; margin-bottom: 15px;">
-    <label style="font-weight: bold; margin-bottom: 5px; display: block;">Khởi tạo Kệ bằng AI (Bản vẽ 2D)</label>
-    <input type="file" id="layoutUpload" accept="image/*" style="width: 100%; margin-bottom: 10px;" />
-    <label style="font-size:.8em;color:#555;display:block;margin-bottom:4px">Kích thước thật của bản vẽ (m) – Dài / Rộng (để trống: AI tự đọc từ bản vẽ):</label>
-    <div style="display:flex;gap:8px;margin-bottom:10px">
-        <input type="number" id="aiLen" placeholder="Dài (X)" min="5" step="0.1" style="width:50%" />
-        <input type="number" id="aiWid" placeholder="Rộng (Z)" min="5" step="0.1" style="width:50%" />
-    </div>
-    <button id="btnAiGenerate" style="width: 100%; padding: 8px; background-color: #6366f1; color: white; border: none; border-radius: 4px; cursor: pointer;">
-        Phân tích AI
-    </button>
-    <div id="aiStatus" style="font-size: 0.85rem; color: #555; margin-top: 8px;"></div>
-</div>
-                            <div id="rack-summary" style="font-size:.8em;color:var(--secondary);margin-bottom:6px"></div>
-                            <div id="rack-list"></div>
+                            <div class="form-group">
+                                <label>Thêm kệ kéo thả (D-R-C-Tầng):</label>
+                                <div class="input-group">
+                                    <input type="number" id="rackL" value="3" placeholder="D">
+                                    <input type="number" id="rackW" value="1.2" placeholder="R">
+                                    <input type="number" id="rackH" value="4" placeholder="C">
+                                    <input type="number" id="rackT" value="4" placeholder="Tầng">
+                                </div>
+                                <button id="btn-add-rack" class="btn-secondary">+ Thêm Kệ tùy chỉnh</button>
+                            </div>
                         </div>
                     </div>
                 </div>
             </div>
+
             <div id="scene-container"></div>
             <div id="axis-container"></div>
         </main>
     </div>
+
     <script src="/socket.io/socket.io.js"></script>
-    <script type="module" src="client.js?v=2"></script>
+    <script type="module" src="client.js"></script>
 </body>
 </html>
