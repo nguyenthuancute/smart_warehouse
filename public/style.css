@@ -337,3 +337,95 @@ input[type="number"] {
 .context-menu li:hover {
     background-color: var(--bg-light);
 }
+/* --- BỔ SUNG CHO MÔ HÌNH SO SÁNH & 4-WAY SHUTTLE --- */
+#mode-switcher {
+    display: flex;
+    gap: 6px;
+}
+
+#mode-switcher .btn-mode {
+    width: auto;
+    padding: 6px 14px;
+    font-size: 0.85em;
+}
+
+.compare-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.78em;
+    background: var(--bg-med);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.compare-table th, .compare-table td {
+    padding: 6px 8px;
+    text-align: left;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.compare-table th {
+    background-color: #212529;
+    color: #ffffff;
+}
+
+.highlight-val {
+    font-weight: bold;
+    color: #0d6efd;
+}
+
+.chip-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+}
+
+.chip-btn {
+    padding: 6px 8px;
+    font-size: 0.78em;
+    background: var(--bg-med);
+    border: 1px solid var(--border-color);
+    border-radius: 5px;
+    cursor: pointer;
+    text-align: left;
+    font-weight: 500;
+    transition: all 0.15s ease;
+}
+
+.chip-btn:hover, .chip-btn.active {
+    background: var(--primary);
+    color: var(--text-dark);
+    border-color: var(--primary);
+}
+
+.chip-btn.shuttle1-tag.active {
+    background: #00b894;
+    border-color: #00b894;
+}
+
+.chip-btn.shuttle2-tag.active {
+    background: #6c5ce7;
+    border-color: #6c5ce7;
+}
+
+.tier-bar {
+    display: flex;
+    gap: 4px;
+}
+
+.tier-btn {
+    flex: 1;
+    padding: 5px 4px;
+    font-size: 0.78em;
+    background: var(--bg-med);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.tier-btn.active {
+    background: #e67e22;
+    color: #ffffff;
+    border-color: #e67e22;
+}
