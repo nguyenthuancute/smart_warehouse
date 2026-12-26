@@ -453,6 +453,7 @@ input[type="number"] {
     color: #1d6b3a;
 }
 .status-msg:empty { display: none; }
+.status-msg { overflow-wrap: anywhere; }
 .status-msg.error { color: #b3261e; }
 .status-msg.warn { color: #9a5200; }
 .status-msg.busy { color: #35507a; }

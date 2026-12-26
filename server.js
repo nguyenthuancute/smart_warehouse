@@ -99,6 +99,49 @@ Trả về:
    x_min, z_min, x_max, z_max của toàn bộ khối. Không nhận diện văn phòng/WC/cầu thang là kệ.
 Chỉ trả về JSON.`;
 
+// Model chính và các model dự phòng khi Google quá tải (đổi được bằng biến GEMINI_MODELS, cách nhau dấu phẩy)
+const GEMINI_MODELS = (process.env.GEMINI_MODELS || 'gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+const AI_TRIES = 2;              // số lần thử mỗi model khi lỗi tạm thời
+const AI_CALL_MS = 40000;        // thời gian chờ tối đa một lần gọi
+const AI_TOTAL_MS = 85000;       // tổng thời gian tối đa cho một bản vẽ
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/** Gọi Gemini và trả về dữ liệu JSON; tự thử lại rồi chuyển sang model dự phòng khi gặp lỗi tạm thời. */
+async function askGemini(genAI, config, parts) {
+    const deadline = Date.now() + AI_TOTAL_MS;
+    let lastError = new Error('Chưa cấu hình model Gemini');
+    for (const name of GEMINI_MODELS) {
+        for (let i = 1; i <= AI_TRIES; i++) {
+            const left = deadline - Date.now();
+            if (left < 3000) throw lastError;
+            try {
+                const model = genAI.getGenerativeModel({ ...config, model: name }, { timeout: Math.min(AI_CALL_MS, left) });
+                const result = await model.generateContent(parts);
+                return JSON.parse(result.response.text());
+            } catch (e) {
+                lastError = e;
+                console.error(`Gemini ${name}, lần ${i}: ${e.status || e.name} ${String(e.message).slice(0, 200)}`);
+                if ([400, 401, 403].includes(e.status)) throw e;      // sai khóa hoặc file lỗi: thử lại cũng vô ích
+                if (![500, 502, 503, 504].includes(e.status)) break;  // hết lượt, không có model, quá giờ...: đổi model
+                if (i < AI_TRIES) await sleep(1500);
+            }
+        }
+    }
+    throw lastError;
+}
+
+/** Đổi lỗi kỹ thuật của Google thành câu dễ hiểu. */
+function aiErrorMessage(e) {
+    if ([500, 502, 503, 504].includes(e.status)) return 'AI của Google đang quá tải. Hãy thử lại sau vài phút.';
+    if (e.status === 429) return 'Đã hết lượt dùng AI miễn phí hoặc gọi quá nhanh. Hãy thử lại sau.';
+    if (e.status === 401 || e.status === 403 || /API key/i.test(e.message)) return 'Khóa GEMINI_API_KEY trên server không hợp lệ hoặc không có quyền.';
+    if (e.status === 400) return 'AI không đọc được file này. Hãy thử lại bằng ảnh PNG hoặc JPG.';
+    if (e.status === 404) return 'Không tìm thấy model Gemini đã cấu hình trên server.';
+    if (/abort|timeout/i.test(`${e.name} ${e.message}`)) return 'AI phản hồi quá lâu. Hãy thử lại sau vài phút.';
+    return 'AI chưa phân tích được bản vẽ này. Hãy thử lại hoặc dùng ảnh rõ hơn.';
+}
+
 app.post('/api/analyze-layout', async (req, res) => {
     try {
         const { imageBase64, realWidth, realLength, userLength, userWidth } = req.body;
@@ -118,8 +161,7 @@ app.post('/api/analyze-layout', async (req, res) => {
 
         const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
         const num = { type: "NUMBER" };
-        const model = genAI.getGenerativeModel({
-            model: "gemini-3.6-flash",
+        const config = {
             systemInstruction: LAYOUT_PROMPT,
             generationConfig: {
                 responseMimeType: "application/json",
@@ -135,13 +177,12 @@ app.post('/api/analyze-layout', async (req, res) => {
                     required: ["floor", "walls", "racks"]
                 }
             }
-        });
+        };
 
-        const result = await model.generateContent([
+        const aiData = await askGemini(genAI, config, [
             "Phân tích mặt bằng kho này: kích thước, đường bao sàn, tường và các khối kệ.",
             { inlineData: { data: base64Data, mimeType } }
         ]);
-        const aiData = JSON.parse(result.response.text());
 
         // Kích thước thật: ưu tiên số người dùng nhập > số AI đọc từ bản vẽ > kích thước hiện tại
         const L = (userLength > 0 && userLength < 500) ? userLength
@@ -184,7 +225,7 @@ app.post('/api/analyze-layout', async (req, res) => {
         res.json({ success: true, room: { length: r2(L), width: r2(W) }, floor, walls, racks });
     } catch (error) {
         console.error("Lỗi AI Gemini:", error);
-        res.status(500).json({ success: false, message: "Lỗi phân tích bản vẽ: " + error.message });
+        res.status(502).json({ success: false, message: aiErrorMessage(error) });
     }
 });
 

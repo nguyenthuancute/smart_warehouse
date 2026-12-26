@@ -1112,7 +1112,7 @@ $('btn-ai').onclick = async () => {
     if (!drawing) return;
     const btn = $('btn-ai'), { L, W } = drawingSize(), { room } = state;
     btn.disabled = true;
-    message('layout-status', 'AI đang đọc bản vẽ, có thể mất tới một phút...', 'busy');
+    message('layout-status', 'AI đang đọc bản vẽ, có thể mất tới một phút rưỡi...', 'busy');
     try {
         const res = await fetch('/api/analyze-layout', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
