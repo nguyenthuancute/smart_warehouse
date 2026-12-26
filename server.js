@@ -12,9 +12,9 @@ const server = http.createServer(app);
 const io = new Server(server);
 app.use(express.static('public'));
 
-// Cấu hình giới hạn dung lượng để nhận ảnh Base64 từ AI
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ limit: '10mb', extended: true }));
+// Cấu hình giới hạn dung lượng để nhận bản vẽ (ảnh / PDF) dạng Base64
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ limit: '25mb', extended: true }));
 
 // --- DỮ LIỆU BỘ NHỚ (khởi tạo từ layout thật) ---
 let roomConfig = { ...layout.room };
@@ -104,11 +104,17 @@ app.post('/api/analyze-layout', async (req, res) => {
         const { imageBase64, realWidth, realLength, userLength, userWidth } = req.body;
 
         if (!process.env.GEMINI_API_KEY) {
-            return res.status(500).json({ success: false, message: "Thiếu GEMINI_API_KEY trên server." });
+            return res.status(503).json({ success: false, message: "Server chưa cài GEMINI_API_KEY nên chưa dùng được nhận diện AI." });
         }
         if (typeof imageBase64 !== 'string') {
             return res.status(400).json({ success: false, message: "Thiếu ảnh bản vẽ." });
         }
+
+        // Chấp nhận ảnh hoặc file PDF
+        const m = imageBase64.match(/^data:(image\/[\w.+-]+|application\/pdf);base64,/);
+        if (!m) return res.status(400).json({ success: false, message: "Chỉ nhận bản vẽ dạng ảnh hoặc PDF." });
+        const mimeType = m[1];
+        const base64Data = imageBase64.slice(m[0].length);
 
         const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
         const num = { type: "NUMBER" };
@@ -130,10 +136,6 @@ app.post('/api/analyze-layout', async (req, res) => {
                 }
             }
         });
-
-        const m = imageBase64.match(/^data:(image\/[\w.+-]+);base64,/);
-        const mimeType = m ? m[1] : "image/png";
-        const base64Data = imageBase64.replace(/^data:image\/[\w.+-]+;base64,/, "");
 
         const result = await model.generateContent([
             "Phân tích mặt bằng kho này: kích thước, đường bao sàn, tường và các khối kệ.",
@@ -184,6 +186,13 @@ app.post('/api/analyze-layout', async (req, res) => {
         console.error("Lỗi AI Gemini:", error);
         res.status(500).json({ success: false, message: "Lỗi phân tích bản vẽ: " + error.message });
     }
+});
+
+// Trả lỗi dạng JSON khi file gửi lên quá lớn hoặc sai định dạng
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const tooBig = err.type === 'entity.too.large';
+    res.status(err.status || 500).json({ success: false, message: tooBig ? "File quá lớn (tối đa khoảng 18 MB)." : "Yêu cầu không hợp lệ." });
 });
 
 const PORT = process.env.PORT || 3000;
