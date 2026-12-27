@@ -4,12 +4,13 @@ import {
     clamp, round2, defaultLayout, makeShuttleRack, makeStaticRack, maxShuttles, MAX_RACKS,
     normalizeLayout, serializeLayout, parseCsv, CSV_TEMPLATE,
     footprint, rackCenter, rackRect, rackHeight, localSize, localRectToWorld, overlaps, insideRoom,
-    findAccess, traditionalPlan, computeKpis
+    findAccess, traditionalPlan, computeKpis, computeKpisFromOriginal, selectiveCells, storeRows, totalRows, planAisles, pathLength
 } from './layout-io.js';
+import { optimizeLayout } from './optimizer.js';
 import { BlockSim, BASE_Y, SUPPORT_Y, CONV_TOP, VARIANTS } from './simulation.js';
 import {
     createShuttle, poseShuttle, shuttleColor, cssColor, createTierGeometry, createSelectiveTierGeometry,
-    createStaticRackGeometry, TierLoads, createLoadMesh, loadSize, createLift, createConveyor, createForklift, MAT
+    createStaticRackGeometry, TierLoads, createLoadMesh, loadSize, createLift, createConveyor, createTurntable, createGate, createForklift, MAT
 } from './models.js';
 
 const $ = (id) => document.getElementById(id);
@@ -57,7 +58,7 @@ axisScene.add(new THREE.AxesHelper(1));
 
 // ================================================================ TRẠNG THÁI ===
 const STORE_KEY = 'smart-warehouse-layout-v1';
-let state = null;                     // { room, floor, walls, racks }
+let state = null;                     // { room, floor, walls, racks, doors?, gate?, original?, blocked?, auto? }
 let trad = { aisle: 3, tiers: 4 };    // thông số kho truyền thống để so sánh
 let mode = 'shuttle';                 // 'shuttle' | 'traditional'
 let tierFilter = Infinity;            // hiển thị đến tầng nào (Infinity = tất cả)
@@ -91,7 +92,7 @@ function loadSaved() {
 }
 
 // ================================================================= NHÀ KHO ===
-let roomGroup = null;
+let roomGroup = null, oldDoors = null, newGate = null;
 const wallMat = new THREE.MeshStandardMaterial({ color: 0x8899aa, transparent: true, opacity: 0.06, side: THREE.DoubleSide, depthWrite: false });
 const edgeMat = new THREE.LineBasicMaterial({ color: 0xe94560 });
 
@@ -116,6 +117,30 @@ function buildRoom() {
         w.add(new THREE.LineSegments(new THREE.EdgesGeometry(g), edgeMat));
         roomGroup.add(w);
     });
+    // Khu vực cố định (văn phòng, WC, cầu thang...) đọc từ bản vẽ
+    (state.blocked || []).forEach((b) => {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(b.l, 2.6, b.w), new THREE.MeshStandardMaterial({ color: 0x9aa5b1, transparent: true, opacity: 0.35 }));
+        m.position.set(b.x + b.l / 2, 1.3, b.z + b.w / 2);
+        roomGroup.add(m);
+    });
+    // Cửa: kho cũ hiện mọi cửa trên bản vẽ, kho shuttle chỉ còn một cửa nhập/xuất chung
+    oldDoors = new THREE.Group(); newGate = new THREE.Group();
+    const put = (group, x, z, vertical, width, height, text, color) => {
+        const g = createGate(width, Math.min(height, H - 0.4), text, color);
+        g.position.set(x, 0, z);
+        g.rotation.y = vertical ? 0 : Math.PI / 2;
+        group.add(g);
+    };
+    (state.doors || []).forEach((d) => put(oldDoors, (d.x1 + d.x2) / 2, (d.z1 + d.z2) / 2, Math.abs(d.x2 - d.x1) < Math.abs(d.z2 - d.z1), Math.hypot(d.x2 - d.x1, d.z2 - d.z1), d.kind === 'cargo' ? 3 : 2.2, '', d.kind === 'cargo' ? 0xc9853a : 0x7f8ba3));
+    if (state.gate) {
+        const g = state.gate;
+        put(newGate, g.x, g.z, g.axis === 'x', Math.max(g.width, 2.6), 3, 'Cửa nhập / xuất', 0x1f9d63);
+        const f = createForklift(); // xe nâng giao nhận hàng ở ngoài cửa
+        f.position.set(g.x - (g.axis === 'x' ? g.dir * 2.4 : 0), 0, g.z - (g.axis === 'z' ? g.dir * 2.4 : 0));
+        f.rotation.y = g.axis === 'x' ? (g.dir > 0 ? 0 : Math.PI) : (g.dir > 0 ? -Math.PI / 2 : Math.PI / 2);
+        newGate.add(f);
+    }
+    roomGroup.add(oldDoors, newGate);
     if (underlay) {
         const pic = new THREE.Mesh(new THREE.PlaneGeometry(L, W), new THREE.MeshBasicMaterial({ map: underlay, transparent: true, opacity: 0.9 }));
         pic.rotation.x = -Math.PI / 2;
@@ -189,10 +214,10 @@ class BlockView extends RackView {
         this.key = key;
         this.spec = { ...rack };
         this.firstNo = firstNo;
-        const sim = this.sim = new BlockSim(this.spec, { side: access.side, conv: access.conv, auto: autoRun, maxTier: tierFilter, slots });
+        const sim = this.sim = new BlockSim(this.spec, access, { auto: autoRun, maxTier: tierFilter, slots });
         this.size = loadSize(rack.cellX, rack.pitchZ, rack.tierH);
 
-        const tierGeo = createTierGeometry(rack, access.side);
+        const tierGeo = createTierGeometry(rack, access);
         this.tiers = [null];
         this.loads = [null];
         this.seen = [0];
@@ -200,7 +225,7 @@ class BlockView extends RackView {
             const g = new THREE.Group();
             const frame = new THREE.Mesh(tierGeo, MAT.solid);
             frame.position.y = sim.tierY(t);
-            const loads = new TierLoads(rack.cols * (rack.rows - 1), this.size);
+            const loads = new TierLoads(sim.capacity / rack.tiers, this.size, sim.capacity > 6000);
             g.add(frame, loads.group);
             this.group.add(g);
             this.tiers[t] = g; this.loads[t] = loads; this.seen[t] = 0;
@@ -212,18 +237,27 @@ class BlockView extends RackView {
             const L = sim.lifts[name], x = sim.X(sim.liftCol), z = sim.Z(L.row);
             const lift = createLift(rack.cellX, rack.pitchZ, H, name === 'in');
             lift.position.set(x, 0, z);
-            const conv = createConveyor(access.conv, Math.min(1.1, rack.pitchZ - 0.15), name === 'in' && access.conv > 2);
-            conv.position.set(sim.convX(access.conv / 2), 0, z);
-            if (access.side > 0) conv.rotation.y = Math.PI;
-            this.group.add(lift, conv);
+            this.group.add(lift);
             this.lifts[name] = lift;
-            // Xe nâng chờ ở cuối băng tải nếu còn đủ chỗ
-            const a = sim.convX(access.conv + 0.1), b = sim.convX(access.conv + 2.9);
+            // Băng tải đi theo từng đoạn của tuyến, có bàn chuyển hướng ở góc cua
+            const path = sim.paths[name], width = Math.min(1, rack.pitchZ - 0.2);
+            for (let i = 1; i < path.length; i++) {
+                const [ax, az] = path[i - 1], [bx, bz] = path[i], full = Math.hypot(bx - ax, bz - az);
+                const cut0 = i === 1 ? rack.cellX / 2 : width / 2, cut1 = i === path.length - 1 ? 0 : width / 2, len = full - cut0 - cut1;
+                if (i < path.length - 1) { const t = createTurntable(width + 0.06); t.position.set(bx, 0, bz); this.group.add(t); }
+                if (len < 0.15) continue;
+                const k = (cut0 + len / 2) / full, conv = createConveyor(len, width, name === 'in' && len > 1.6 && i === path.length - 1);
+                conv.position.set(ax + (bx - ax) * k, 0, az + (bz - az) * k);
+                conv.rotation.y = Math.atan2(-(bz - az), bx - ax) + Math.PI;
+                this.group.add(conv);
+            }
+            // Xe nâng chờ ở cuối băng tải nếu còn đủ chỗ (khi có cửa chung thì xe nâng đứng ngoài cửa)
+            const [ex] = path[path.length - 1], a = ex + sim.side * 0.1, b = ex + sim.side * 2.9;
             const area = localRectToWorld(rack, Math.min(a, b), z - 0.6, Math.max(a, b), z + 0.6);
-            if (insideRoom(area, state.room) && !state.racks.some((o) => o.id !== rack.id && overlaps(area, rackRect(o)))) {
+            if (!access.gated && insideRoom(area, state.room) && !state.racks.some((o) => o.id !== rack.id && overlaps(area, rackRect(o)))) {
                 const f = createForklift();
-                f.position.set(sim.convX(access.conv + 1.85), 0, z);
-                if (access.side > 0) f.rotation.y = Math.PI;
+                f.position.set(ex + sim.side * 1.85, 0, z);
+                if (sim.side > 0) f.rotation.y = Math.PI;
                 this.group.add(f);
                 this.forklift = f;
             }
@@ -358,11 +392,52 @@ class TradView extends RackView {
     }
 }
 
+/** Kho cũ dựng đúng vị trí các dãy kệ đọc từ bản vẽ. */
+class OriginalView {
+    constructor(key, tierH) {
+        this.key = key;
+        this.group = new THREE.Group();
+        this.loads = [null]; this.tiers = [null]; this.slots = [null];
+        const rows = state.original.map((o) => ({ o, ...selectiveCells(o) }));
+        const total = rows.reduce((s, r) => s + r.n * r.deep, 0);
+        const size = loadSize(1.2, 1.2, tierH);
+        for (let t = 1; t <= trad.tiers; t++) {
+            const g = new THREE.Group(), y = BASE_Y + (t - 1) * tierH, cells = [];
+            for (const { o, n, deep, long, short, alongZ } of rows) {
+                const cx = o.x + o.l / 2, cz = o.z + o.w / 2;
+                const m = new THREE.Mesh(createSelectiveTierGeometry(n, long / n, Math.max(0.9, short), tierH), MAT.solid);
+                m.position.set(cx, y, cz);
+                if (alongZ) m.rotation.y = Math.PI / 2;
+                g.add(m);
+                for (let i = 0; i < n; i++) for (let k = 0; k < deep; k++) {
+                    const a = ((i + 0.5) / n - 0.5) * long, b = ((k + 0.5) / deep - 0.5) * short;
+                    cells.push({ x: cx + (alongZ ? b : a), y: y + SUPPORT_Y, z: cz + (alongZ ? a : b), v: Math.floor(Math.random() * VARIANTS), full: Math.random() < 0.7 });
+                }
+            }
+            const loads = new TierLoads(total, size);
+            loads.set(cells.filter((c) => c.full));
+            g.add(loads.group);
+            this.group.add(g);
+            this.tiers[t] = g; this.loads[t] = loads; this.slots[t] = cells;
+        }
+        scene.add(this.group);
+    }
+    showTiers(n) { for (let t = 1; t < this.tiers.length; t++) this.tiers[t].visible = t <= n; }
+    dispose() { scene.remove(this.group); disposeTree(this.group); this.loads.forEach((l) => l && l.dispose()); }
+}
+OriginalView.prototype.toggle = TradView.prototype.toggle;
+const ORIGINAL = '__kho-cu';
+
 // =========================================================== ĐỒNG BỘ CẢNH 3D ===
 /** Dựng lại những kệ có thay đổi; kệ chỉ đổi vị trí thì giữ nguyên hàng và xe. */
 function syncRacks() {
     const alive = new Set(state.racks.map((r) => r.id));
-    for (const map of [views, tradViews]) for (const [id, v] of map) if (!alive.has(id)) { v.dispose(); map.delete(id); }
+    for (const map of [views, tradViews]) for (const [id, v] of map) if (!alive.has(id) && !(id === ORIGINAL && state.original)) { v.dispose(); map.delete(id); }
+    if (state.original) {
+        for (const [id, v] of tradViews) if (id !== ORIGINAL) { v.dispose(); tradViews.delete(id); }
+        const tierH = shuttleRacks()[0]?.tierH ?? 1.5, key = JSON.stringify([state.original, trad.tiers, tierH]), old = tradViews.get(ORIGINAL);
+        if (!old || old.key !== key) { old?.dispose(); tradViews.set(ORIGINAL, new OriginalView(key, tierH)); }
+    }
     let no = 1;
     for (const r of state.racks) {
         const { x, z, ...shape } = r;
@@ -373,8 +448,8 @@ function syncRacks() {
             else { old?.dispose(); const v = new StaticView(r); v.key = key; views.set(r.id, v); }
             continue;
         }
-        const access = findAccess(r, state.racks, state.room);
-        const key = JSON.stringify([shape, access.side, access.conv, no]);
+        const access = findAccess(r, state.racks, state.room, state.gate);
+        const key = JSON.stringify([shape, access, no]);
         if (old && old.key === key) old.place(r);
         else {
             const keep = old && old.spec.fill === r.fill ? old.sim.slots : null;
@@ -382,6 +457,8 @@ function syncRacks() {
             old?.dispose();
             views.set(r.id, v);
         }
+        no += r.shuttles;
+        if (state.original) continue;
         const tk = JSON.stringify([shape, access.side, trad]);
         const oldT = tradViews.get(r.id);
         if (oldT && oldT.key === tk) oldT.place(r);
@@ -390,7 +467,6 @@ function syncRacks() {
             oldT?.dispose();
             tradViews.set(r.id, v);
         }
-        no += r.shuttles;
     }
     if (follow && !findBot(follow)) stopFollow();
 }
@@ -413,10 +489,12 @@ function applyVisibility() {
         if (r.type === 'shuttle') {
             v.group.visible = isShuttle;
             v.showTiers(limit, ghostOf && ghostOf.view === v ? ghostOf.tier : 0);
-            tv.group.visible = !isShuttle;
-            tv.showTiers(tierFilter);
-        } else v.showTiers(limit);
+            if (tv) { tv.group.visible = !isShuttle; tv.showTiers(tierFilter); }
+        } else { v.group.visible = isShuttle || !state.original; v.showTiers(limit); }
     }
+    const old = tradViews.get(ORIGINAL);
+    if (old) { old.group.visible = !isShuttle; old.showTiers(tierFilter); }
+    if (oldDoors) { oldDoors.visible = !isShuttle; newGate.visible = isShuttle; }
 }
 
 function refresh({ room = false } = {}) {
@@ -434,6 +512,7 @@ function refresh({ room = false } = {}) {
     renderRackList();
     updateOutlines();
     updateStatus();
+    renderResult();
     save();
 }
 
@@ -456,9 +535,16 @@ function overview(top = false) {
         const d = Math.max(W / 2 / vh, L / 2 / (vh * usable)) * 1.12 + H;
         flyTo(new THREE.Vector3(c.x, d, c.z + 0.01), c);
     } else {
-        const r = Math.hypot(L, W) / 2;
-        const d = Math.max(r * 0.86 / vh, r * 1.04 / (vh * usable)) + H * 0.5;
-        flyTo(c.clone().add(new THREE.Vector3(0.5, 0.62, 0.72).normalize().multiplyScalar(d)), c);
+        // Lùi dần camera tới khi cả 8 góc nhà kho lọt vào khung nhìn
+        const dir = new THREE.Vector3(0.5, 0.62, 0.72).normalize(), probe = new THREE.PerspectiveCamera(camera.fov, usable, 0.05, 5000), v = new THREE.Vector3();
+        const corners = [0, L].flatMap((x) => [0, W].flatMap((z) => [0, H].map((y) => [x, y, z])));
+        let d = Math.max(L, W) * 0.5;
+        for (let i = 0; i < 80; i++, d *= 1.05) {
+            probe.position.copy(c).addScaledVector(dir, d);
+            probe.lookAt(c); probe.updateMatrixWorld();
+            if (corners.every((q) => { v.set(...q).project(probe); return Math.abs(v.x) < 0.94 && Math.abs(v.y) < 0.94 && v.z < 1; })) break;
+        }
+        flyTo(c.clone().addScaledVector(dir, d), c);
     }
 }
 
@@ -568,6 +654,7 @@ function castFrom(e) {
 
 function pickRack(e) {
     castFrom(e);
+    if (mode === 'traditional' && state.original) return null; // kho cũ giữ nguyên như bản vẽ
     const list = state.racks.map((r) => (mode === 'traditional' && r.type === 'shuttle' ? tradViews : views).get(r.id)?.hit).filter(Boolean);
     return ray.intersectObjects(list, false)[0] || null;
 }
@@ -578,8 +665,8 @@ function placementProblem(r, others) {
     if (!insideRoom(rect, state.room)) return 'Kệ nằm ngoài nhà kho';
     if (others.some((o) => overlaps(rect, rackRect(o)))) return 'Kệ đang đè lên kệ khác';
     const all = [...others, r];
-    if (r.type === 'shuttle' && !findAccess(r, all, state.room).ok) return 'Đầu kệ không còn chỗ cho thang nâng';
-    const blocked = others.find((o) => o.type === 'shuttle' && findAccess(o, others, state.room).ok && !findAccess(o, all, state.room).ok);
+    if (r.type === 'shuttle' && !findAccess(r, all, state.room, state.gate).ok) return 'Đầu kệ không còn chỗ cho thang nâng';
+    const blocked = others.find((o) => o.type === 'shuttle' && findAccess(o, others, state.room, state.gate).ok && !findAccess(o, all, state.room, state.gate).ok);
     return blocked ? `Che mất thang nâng của ${rackName(blocked)}` : null;
 }
 
@@ -671,7 +758,7 @@ canvas.addEventListener('pointerup', (e) => {
         return;
     }
     const d = endDrag();
-    if (d.moved) { message('rack-status', ''); refresh(); }
+    if (d.moved) { message('rack-status', ''); state.auto = false; refresh(); }
 });
 canvas.addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.id) cancelDrag(); });
 
@@ -710,6 +797,7 @@ function rotateRack(id) {
     const why = placementProblem(t, state.racks.filter((o) => o !== r));
     if (why) { message('rack-status', `Không xoay được: ${why.toLowerCase()}.`, 'error'); return; }
     Object.assign(r, t);
+    state.auto = false;
     message('rack-status', '');
     refresh();
 }
@@ -719,6 +807,7 @@ function removeRack(id) {
     if (!r) return;
     const name = rackName(r);
     state.racks = state.racks.filter((o) => o.id !== id);
+    state.auto = false;
     message('rack-status', `Đã xóa ${name}.`);
     refresh();
 }
@@ -741,6 +830,7 @@ function addRack(candidates) {
         const r = findSpot(c);
         if (!r) continue;
         state.racks.push(r);
+        state.auto = false;
         selectedId = r.id;
         refresh();
         setArrange(true);
@@ -759,7 +849,7 @@ function message(id, text, kind = '') {
     el.className = `status-msg ${kind}`;
 }
 
-const maxTierNow = () => Math.max(1, ...state.racks.map((r) => (r.type === 'shuttle' && mode === 'traditional' ? trad.tiers : r.tiers)));
+const maxTierNow = () => (mode === 'traditional' && state.original ? trad.tiers : Math.max(1, ...state.racks.map((r) => (r.type === 'shuttle' && mode === 'traditional' ? trad.tiers : r.tiers))));
 
 function setTier(n) {
     tierFilter = n;
@@ -838,14 +928,17 @@ function updateStatus() {
 }
 
 function renderKpis() {
-    const k = computeKpis(state.racks, trad), pct = (v) => `${fmt(v * 100)}%`, has = k.zone > 0;
+    const k = state.original ? computeKpisFromOriginal(state, trad) : computeKpis(state.racks, trad), pct = (v) => `${fmt(v * 100)}%`, has = k.zone > 0;
     const set = (id, v) => { $(id).textContent = has ? v : '-'; };
     set('kpi-trad-cap', fmt(k.trad.cap));
     set('kpi-shuttle-cap', `${fmt(k.shuttle.cap)} (${k.gain >= 0 ? '+' : ''}${fmt(k.gain * 100)}%)`);
     set('kpi-trad-den', pct(k.trad.density)); set('kpi-shuttle-den', pct(k.shuttle.density));
     set('kpi-trad-aisle', pct(k.trad.aisle)); set('kpi-shuttle-aisle', pct(k.shuttle.aisle));
     set('kpi-trad-m2', fmt(k.trad.perM2, 2)); set('kpi-shuttle-m2', fmt(k.shuttle.perM2, 2));
-    $('kpi-note').textContent = has
+    $('kpi-aisle-label').textContent = k.whole ? 'Lối đi, khu chờ, khác' : 'Tỷ lệ lối đi';
+    $('kpi-note').textContent = has && k.whole
+        ? `Tính trên toàn bộ ${fmt(k.zone)} m² sàn kho. Kho truyền thống lấy vị trí kệ từ bản vẽ, tạm tính ${trad.tiers} tầng (chỉnh ở mục Cấu hình).`
+        : has
         ? `Tính trên cùng ${fmt(k.zone)} m² khu kệ (gồm ô thang nâng, chưa gồm băng tải và kệ thường).`
         : 'Chưa có cụm kệ shuttle nào để so sánh.';
 }
@@ -860,7 +953,7 @@ function renderConfig() {
     $('block-config').hidden = !r;
     if (r) {
         $('cfg-block').replaceChildren(...shuttleRacks().map((o) => new Option(rackName(o), o.id, false, o === r)));
-        set('cfgCols', r.cols); set('cfgRows', r.rows - 1); set('cfgTiers', r.tiers); set('cfgTierH', r.tierH);
+        set('cfgCols', r.cols); set('cfgRows', storeRows(r)); set('cfgTiers', r.tiers); set('cfgTierH', r.tierH);
         set('cfgCellX', r.cellX); set('cfgPitchZ', r.pitchZ); set('cfgShuttles', r.shuttles); set('cfgFill', Math.round(r.fill * 100));
         $('cfgShuttles').max = maxShuttles(r);
     }
@@ -869,11 +962,11 @@ function renderConfig() {
     for (const o of state.racks) {
         const rect = rackRect(o), name = rackName(o);
         if (!insideRoom(rect, room)) warn.push(`${name} dài ${fmt(rect.x1 - rect.x0, 1)} × rộng ${fmt(rect.z1 - rect.z0, 1)} m, vượt ra ngoài kho.`);
-        else if (o.type === 'shuttle' && !findAccess(o, state.racks, room).ok) warn.push(`${name} không còn chỗ đặt thang nâng ở hai đầu.`);
+        else if (o.type === 'shuttle' && !findAccess(o, state.racks, room, state.gate).ok) warn.push(`${name} không còn chỗ đặt thang nâng ở hai đầu.`);
         if (rackHeight(o) > room.height + 0.01) warn.push(`${name} cao ${fmt(rackHeight(o), 1)} m, vượt trần kho ${fmt(room.height, 1)} m.`);
         if (state.racks.some((q) => q !== o && overlaps(rect, rackRect(q)))) warn.push(`${name} đang đè lên kệ khác.`);
     }
-    if (r && trad.tiers * r.tierH > room.height + 0.01) warn.push('Kho truyền thống có số tầng cao hơn trần kho.');
+    if (r && trad.tiers * r.tierH + 0.15 > room.height + 0.01) warn.push('Kho truyền thống có số tầng cao hơn trần kho.');
     message('cfg-warn', warn.slice(0, 3).join(' ') + (warn.length > 3 ? ` Và ${warn.length - 3} cảnh báo khác.` : ''), 'warn');
 }
 
@@ -884,7 +977,7 @@ function renderRackList() {
         row.className = `rack-item${r.id === selectedId ? ' active' : ''}`;
         const info = document.createElement('div'), b = document.createElement('b'), s = document.createElement('span');
         b.textContent = rackName(r);
-        s.textContent = r.type === 'shuttle' ? `${r.cols} cột × ${r.rows - 1} hàng × ${r.tiers} tầng` : `${fmt(r.l, 2)} × ${fmt(r.w, 2)} × ${fmt(r.h, 2)} m, ${r.tiers} tầng`;
+        s.textContent = r.type === 'shuttle' ? `${r.cols} cột × ${storeRows(r)} hàng × ${r.tiers} tầng` : `${fmt(r.l, 2)} × ${fmt(r.w, 2)} × ${fmt(r.h, 2)} m, ${r.tiers} tầng`;
         info.append(b, s);
         info.style.cursor = 'pointer';
         info.onclick = () => selectRack(r.id);
@@ -923,13 +1016,15 @@ document.querySelectorAll('#explore-buttons .chip-btn').forEach((btn) => {
         stopFollow();
         camKind = null; markCamera();
         const v = views.get(r.id), { sim } = v, tv = tradViews.get(r.id), isT = mode === 'traditional';
-        const H = rackHeight(r), a = r.aisleRow;
+        const H = rackHeight(r), a = r.aisles[Math.floor((r.aisles.length - 1) / 2)];
+        if (isT && state.original) { overview(); return; }
+        const near = sim.pathAt('in', sim.pathLen.in * 0.6), end = sim.pathAt('out', sim.pathLen.out), liftZ = (sim.Z(sim.lifts.in.row) + sim.Z(sim.lifts.out.row)) / 2;
         const spots = {
             rack: [0, H * 0.45, 0, Math.max(9, sim.W)],
-            aisle: isT ? [tv.cx, 1, tv.z0 + tv.plan.aislesZ[0], 8] : [sim.X(sim.liftCol), H * 0.8, sim.Z(a), 8],
-            lift: [sim.X(sim.liftCol), H * 0.4, sim.Z(a), Math.max(8, H * 1.3)],
-            conveyor: [sim.convX(sim.conv / 2), CONV_TOP, sim.Z(a), 7],
-            forklift: isT ? [tv.cx - tv.plan.envW * 0.2, 1, tv.z0 + tv.plan.aislesZ[0], 6] : [v.forklift ? v.forklift.position.x : sim.convX(sim.conv), 1, sim.Z(sim.lifts.out.row), 6]
+            aisle: isT ? [tv.cx, 1, tv.z0 + tv.plan.aislesZ[0], 8] : [sim.X(sim.midCol), H * 0.8, sim.Z(a), 8],
+            lift: [sim.X(sim.liftCol), H * 0.4, liftZ, Math.max(8, H * 1.3)],
+            conveyor: [near[0], CONV_TOP, liftZ === near[1] ? liftZ : (liftZ + near[1]) / 2, 7],
+            forklift: isT ? [tv.cx - tv.plan.envW * 0.2, 1, tv.z0 + tv.plan.aislesZ[0], 6] : [v.forklift ? v.forklift.position.x : end[0] + sim.side * (state.gate ? 1.5 : 0), 1, end[1], 7]
         };
         const [x, y, z, d] = spots[btn.dataset.focus];
         const target = v.group.localToWorld(new THREE.Vector3(x, y, z));
@@ -983,7 +1078,13 @@ function resizeRoom(L, W, H) {
     const kx = L / state.room.length, kz = W / state.room.width;
     state.floor = state.floor.map(([x, z]) => [round2(x * kx), round2(z * kz)]);
     state.walls = state.walls.map(([a, b, c, d]) => [round2(a * kx), round2(b * kz), round2(c * kx), round2(d * kz)]);
+    const box = (b) => ({ x: round2(b.x * kx), z: round2(b.z * kz), l: round2(b.l * kx), w: round2(b.w * kz) });
+    if (state.doors) state.doors = state.doors.map((d) => ({ ...d, x1: round2(d.x1 * kx), x2: round2(d.x2 * kx), z1: round2(d.z1 * kz), z2: round2(d.z2 * kz) }));
+    if (state.gate) state.gate = { ...state.gate, x: round2(state.gate.x * kx), z: round2(state.gate.z * kz) };
+    if (state.original) state.original = state.original.map(box);
+    if (state.blocked) state.blocked = state.blocked.map(box);
     state.room = { length: L, width: W, height: H };
+    if (state.auto && redesign()) return; // kho đang ở phương án tự tối ưu: tính lại theo kích thước mới
     keepInside();
 }
 
@@ -991,6 +1092,7 @@ function resizeRoom(L, W, H) {
     const { room } = state;
     resizeRoom(readNum('inpL', 3, 499, room.length), readNum('inpW', 3, 499, room.width), readNum('inpH', 2, 60, room.height));
     refresh({ room: true });
+    renderResult();
     if (!follow) overview(camKind === 'top');
     socket.emit('update_room_config', state.room);
 }));
@@ -999,27 +1101,34 @@ $('cfg-block').onchange = (e) => selectRack(e.target.value);
 ['cfgCols', 'cfgRows', 'cfgTiers', 'cfgTierH', 'cfgCellX', 'cfgPitchZ', 'cfgShuttles', 'cfgFill'].forEach((id) => $(id).addEventListener('change', () => {
     const r = currentBlock();
     if (!r) return;
-    r.cols = readNum('cfgCols', 1, 40, r.cols, true);
-    const rows = readNum('cfgRows', 2, 40, r.rows - 1, true) + 1;
-    if (rows !== r.rows) { r.rows = rows; r.aisleRow = Math.floor(rows / 2); }
+    const before = findAccess(r, state.racks, state.room, state.gate), rect0 = rackRect(r);
+    r.cols = readNum('cfgCols', 1, 100, r.cols, true);
+    const store = readNum('cfgRows', 2, 56, storeRows(r), true);
+    if (store !== storeRows(r)) { r.rows = totalRows(store); r.aisles = planAisles(r.rows); }
+    state.auto = false;
     r.tiers = readNum('cfgTiers', 1, 12, r.tiers, true);
     r.tierH = readNum('cfgTierH', 0.8, 3, r.tierH);
     r.cellX = readNum('cfgCellX', 0.9, 2.5, r.cellX);
     r.pitchZ = readNum('cfgPitchZ', 0.9, 2.5, r.pitchZ);
     r.shuttles = readNum('cfgShuttles', 1, maxShuttles(r), r.shuttles, true);
     r.fill = readNum('cfgFill', 0, 100, r.fill * 100, true) / 100;
+    if (before.gated) { // giữ nguyên đầu kệ phía cửa để băng tải không bị kéo dài
+        const rect1 = rackRect(r), lowEnd = r.rot ? before.side > 0 : before.side < 0; // đầu có thang nâng nằm về phía tọa độ nhỏ
+        if (!lowEnd) { if (r.rot) r.z = round2(r.z + rect0.z1 - rect1.z1); else r.x = round2(r.x + rect0.x1 - rect1.x1); }
+    }
     keepInside();
     refresh();
 }));
 ['tradAisle', 'tradTiers'].forEach((id) => $(id).addEventListener('change', () => {
     trad = { aisle: readNum('tradAisle', 1.5, 6, trad.aisle), tiers: readNum('tradTiers', 1, 12, trad.tiers, true) };
     refresh();
+    renderResult();
 }));
 
 $('chk-drag').onchange = (e) => setArrange(e.target.checked);
 $('btn-add-block').onclick = () => {
     const { id, x, z, ...base } = currentBlock() || makeShuttleRack();
-    const small = (cols, rows, shuttles) => makeShuttleRack({ ...base, rot: 0, cols, rows, aisleRow: Math.floor(rows / 2), shuttles });
+    const small = (cols, rows, shuttles) => makeShuttleRack({ ...base, rot: 0, cols, rows, aisles: planAisles(rows), shuttles });
     addRack([makeShuttleRack(base), small(6, 5, 1), small(4, 5, 1), small(3, 3, 1)]);
 };
 $('btn-add-rack').onclick = () => {
@@ -1028,9 +1137,96 @@ $('btn-add-rack').onclick = () => {
 };
 
 // ============================================================ FILE LAYOUT KHO ===
-let drawing = null; // { dataUrl, isPdf, name }
+let drawing = null; // { dataUrl, isPdf, name, aspect }
+let detected = null; // kết quả AI đọc bản vẽ: { room, floor, doors, original, blocked, sizeSource }
+let job = 0;         // bỏ qua kết quả cũ khi người dùng đã chọn file khác
 
-function applyLayout(next, text) {
+const wallsOf = (floor) => floor.map((p, i) => { const q = floor[(i + 1) % floor.length]; return [p[0], p[1], q[0], q[1]]; });
+
+/** Thiết kế lại kho hiện tại thành phương án shuttle tối ưu. Trả về false nếu kho quá nhỏ. */
+function redesign() {
+    const b = currentBlock();
+    const opt = b ? { tierH: b.tierH, cellX: b.cellX, pitchZ: b.pitchZ, fill: b.fill } : {};
+    const best = optimizeLayout(state, opt);
+    if (!best) return false;
+    Object.assign(state, { floor: best.floor, walls: wallsOf(best.floor), racks: [best.rack], gate: best.gate, auto: true });
+    selectedId = best.rack.id;
+    return true;
+}
+
+/** Tóm tắt trước / sau khi tối ưu. */
+function renderResult() {
+    const box = $('optimize-result'), r = state.gate && shuttleRacks()[0];
+    box.hidden = !r;
+    if (!r) return;
+    const k = state.original ? computeKpisFromOriginal(state, trad) : null, access = findAccess(r, state.racks, state.room, state.gate);
+    const cap = shuttleRacks().reduce((s, o) => s + o.cols * storeRows(o) * o.tiers, 0), g = state.gate;
+    const cargo = (state.doors || []).filter((d) => d.kind === 'cargo').length;
+    const lines = [
+        ['Sức chứa', k ? `${fmt(k.trad.cap)} → ${fmt(cap)} pallet` : `${fmt(cap)} pallet`],
+        ['Kệ', `${r.cols} cột × ${storeRows(r)} hàng × ${r.tiers} tầng, ${r.aisles.length} đường chính`],
+        ['Cửa hàng', access.gated ? `${cargo > 1 ? `${cargo} cửa → ` : ''}1 cửa nhập/xuất chung${g.proposed ? ' (vị trí đề xuất)' : ''}` : 'Kệ đã bị dời, băng tải chưa nối được về cửa chung'],
+        ['Băng tải', `${fmt(pathLength(access.paths.in) + pathLength(access.paths.out), 1)} m, gồm 1 tuyến nhập và 1 tuyến xuất`]
+    ];
+    $('optimize-list').replaceChildren(...lines.flatMap(([a, b]) => { const t = document.createElement('dt'), d = document.createElement('dd'); t.textContent = a; d.textContent = b; return [t, d]; }));
+    const notes = [];
+    if (!g.proposed && g.width < 2.6) notes.push(`Cửa hiện rộng khoảng ${fmt(g.width, 1)} m, cần mở lên tối thiểu 2,6 m để đủ hai băng tải.`);
+    notes.push(`Tính theo chiều cao kho ${fmt(state.room.height, 1)} m, mỗi tầng ${fmt(r.tierH, 2)} m, kệ cách tường 0,5 m. Đổi ở mục Cấu hình nếu khác thực tế.`);
+    $('optimize-note').textContent = notes.join(' ');
+}
+
+function applyDesign(base, text, kind = '') {
+    const height = state.room.height, prev = state;
+    state = { racks: [], ...base, room: { length: base.room.length, width: base.room.width, height } };
+    selectedId = null;
+    if (!redesign()) {
+        state = prev;
+        selectedId = shuttleRacks()[0]?.id ?? state.racks[0]?.id ?? null;
+        message('layout-status', `Kho ${fmt(base.room.length, 1)} × ${fmt(base.room.width, 1)} m quá nhỏ để đặt hệ thống shuttle. Hãy kiểm tra lại kích thước đã nhập.`, 'error');
+        return;
+    }
+    const next = state;
+    state = prev;
+    if (mode !== 'shuttle') setMode('shuttle');
+    applyLayout(next, text, kind);
+}
+
+/** Dựng lại từ kết quả AI, theo kích thước người dùng nhập (nếu có). */
+function designFromDrawing() {
+    const { L: uL, W: uW } = drawingSize(), d = detected, ratio = d.room.length / d.room.width;
+    const L = clamp(uL || (uW ? uW * ratio : d.room.length), 3, 499), W = clamp(uW || (uL ? uL / ratio : d.room.width), 3, 499);
+    const kx = L / d.room.length, kz = W / d.room.width, box = (b) => ({ x: b.x * kx, z: b.z * kz, l: b.l * kx, w: b.w * kz });
+    const base = {
+        room: { length: round2(L), width: round2(W) }, floor: d.floor.map(([x, z]) => [round2(x * kx), round2(z * kz)]),
+        doors: d.doors.map((q) => ({ kind: q.kind, x1: q.x1 * kx, x2: q.x2 * kx, z1: q.z1 * kz, z2: q.z2 * kz })), blocked: d.blocked.map(box)
+    };
+    if (d.original.length) base.original = d.original.map(box);
+    const guess = d.sizeSource === 'estimate' && !uL && !uW;
+    applyDesign(base, `Đã đọc bản vẽ (${d.original.length} dãy kệ cũ, ${d.doors.length} cửa) và thiết kế lại kho ${fmt(L, 1)} × ${fmt(W, 1)} m cho shuttle.${guess ? ' Kích thước này do AI ước lượng, hãy nhập số thật ở trên để tính lại cho đúng.' : ''}`, guess ? 'warn' : '');
+}
+
+/** Không có AI: vẫn tối ưu được theo hình chữ nhật đúng tỷ lệ bản vẽ. */
+function designWithoutAi(why) {
+    const { L: uL, W: uW } = drawingSize(), ratio = drawing?.aspect;
+    const L = uL || (uW && ratio ? uW * ratio : 0), W = uW || (uL && ratio ? uL / ratio : 0);
+    if (!(L >= 3 && W >= 3)) { message('layout-status', `${why} Hãy nhập kích thước kho ở trên, hệ thống sẽ tối ưu luôn mà không cần AI.`, 'error'); return; }
+    const l = round2(Math.min(L, 499)), w = round2(Math.min(W, 499));
+    applyDesign({ room: { length: l, width: w }, floor: [[0, 0], [l, 0], [l, w], [0, w]] }, `${why} Đã tối ưu tạm theo kho chữ nhật ${fmt(l, 1)} × ${fmt(w, 1)} m, chưa có vị trí cửa và kệ cũ. Bấm "Đọc lại bằng AI" để thử lại.`, 'warn');
+}
+
+/** Đo tỷ lệ dài / rộng của khung tường trên ảnh (tìm các nét đậm dài nhất). */
+function measureAspect(cv) {
+    const k = Math.min(1, 700 / Math.max(cv.width, cv.height)), w = Math.max(1, Math.round(cv.width * k)), h = Math.max(1, Math.round(cv.height * k));
+    const t = document.createElement('canvas'); t.width = w; t.height = h;
+    const g = t.getContext('2d', { willReadFrequently: true }); g.drawImage(cv, 0, 0, w, h);
+    const px = g.getImageData(0, 0, w, h).data, col = new Array(w).fill(0), row = new Array(h).fill(0);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; if (px[i] + px[i + 1] + px[i + 2] < 590) { col[x]++; row[y]++; } }
+    const range = (a) => { const top = Math.max(...a) * 0.4; return [a.findIndex((v) => v >= top), a.length - 1 - [...a].reverse().findIndex((v) => v >= top)]; };
+    const [x0, x1] = range(col), [y0, y1] = range(row);
+    return x1 - x0 > 20 && y1 - y0 > 20 ? (x1 - x0) / (y1 - y0) : null;
+}
+
+function applyLayout(next, text, kind = '') {
     stopFollow();
     setArrange(false);
     if (underlay) { underlay.dispose(); underlay = null; }
@@ -1040,7 +1236,8 @@ function applyLayout(next, text) {
     keepInside();
     refresh({ room: true });
     setCamera('overview');
-    message('layout-status', text);
+    message('layout-status', text, kind);
+    renderResult();
 }
 
 const readAs = (file, how) => new Promise((ok, no) => {
@@ -1060,14 +1257,14 @@ async function shrinkImage(dataUrl, max = 2200) {
     const g = cv.getContext('2d');
     g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
     g.drawImage(img, 0, 0, cv.width, cv.height);
-    return cv.toDataURL('image/jpeg', 0.88);
+    return { dataUrl: cv.toDataURL('image/jpeg', 0.88), aspect: measureAspect(cv) };
 }
 
 async function openLayoutFile(file) {
     if (!file) return;
     const ext = file.name.toLowerCase().split('.').pop();
     $('drawing-box').hidden = true;
-    drawing = null;
+    drawing = null; detected = null; job++;
     try {
         if (file.size > 18 * 1024 * 1024) throw new Error('File quá lớn (tối đa 18 MB).');
         if (ext === 'json' || ext === 'csv' || ext === 'txt') {
@@ -1083,14 +1280,13 @@ async function openLayoutFile(file) {
         } else if (ext === 'pdf' || /^image\/(png|jpeg|webp)$/.test(file.type)) {
             const isPdf = ext === 'pdf';
             const raw = await readAs(file, 'readAsDataURL');
-            drawing = { isPdf, name: file.name, dataUrl: isPdf ? raw.replace(/^data:[^;,]*/, 'data:application/pdf') : await shrinkImage(raw) };
+            drawing = { isPdf, name: file.name, ...(isPdf ? { dataUrl: raw.replace(/^data:[^;,]*/, 'data:application/pdf'), aspect: null } : await shrinkImage(raw)) };
+            $('aiLen').value = ''; $('aiWid').value = '';
             $('drawing-preview').hidden = isPdf;
             if (!isPdf) $('drawing-preview').src = drawing.dataUrl;
             $('btn-underlay').hidden = isPdf;
             $('drawing-box').hidden = false;
-            message('layout-status', isPdf
-                ? `Đã chọn ${file.name}. Bấm "Nhận diện kệ bằng AI" để dựng kho.`
-                : `Đã chọn ${file.name}. Dùng AI để dựng kệ, hoặc trải bản vẽ xuống sàn rồi tự kéo kệ vào đúng chỗ.`);
+            analyzeDrawing(); // tự đọc bản vẽ và tối ưu ngay, không cần bấm thêm
         } else if (ext === 'xlsx' || ext === 'xls') throw new Error('Trong Excel, chọn Save As > CSV UTF-8 rồi tải file CSV đó lên.');
         else if (ext === 'dwg' || ext === 'dxf') throw new Error('Hãy xuất bản vẽ CAD ra PDF hoặc PNG rồi tải lên.');
         else throw new Error('Định dạng chưa hỗ trợ. Hãy dùng CSV, JSON, PNG, JPG hoặc PDF.');
@@ -1108,26 +1304,48 @@ dz.addEventListener('drop', (e) => openLayoutFile(e.dataTransfer.files[0]));
 
 const drawingSize = () => ({ L: parseFloat($('aiLen').value) || 0, W: parseFloat($('aiWid').value) || 0 });
 
-$('btn-ai').onclick = async () => {
+async function analyzeDrawing() {
     if (!drawing) return;
-    const btn = $('btn-ai'), { L, W } = drawingSize(), { room } = state;
+    const btn = $('btn-ai'), { L, W } = drawingSize(), mine = ++job;
     btn.disabled = true;
-    message('layout-status', 'AI đang đọc bản vẽ, có thể mất tới một phút rưỡi...', 'busy');
+    message('layout-status', 'AI đang đọc bản vẽ rồi sẽ tự tối ưu kho cho shuttle, có thể mất tới một phút rưỡi...', 'busy');
+    let why = null;
     try {
         const res = await fetch('/api/analyze-layout', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ imageBase64: drawing.dataUrl, realLength: room.length, realWidth: room.width, userLength: L, userWidth: W })
+            body: JSON.stringify({ imageBase64: drawing.dataUrl, aspect: drawing.aspect, userLength: L, userWidth: W })
         });
         const data = await res.json().catch(() => ({ success: false, message: `Server trả lỗi ${res.status}.` }));
+        if (mine !== job) return;
         if (!data.success) throw new Error(data.message);
-        if (!data.racks?.length) throw new Error('AI không tìm thấy khối kệ nào trong bản vẽ. Hãy thử ảnh rõ hơn.');
-        const next = normalizeLayout({ room: { ...data.room, height: room.height }, floor: data.floor, walls: data.walls, racks: data.racks });
-        applyLayout(next, `AI đã dựng kho ${fmt(next.room.length, 2)} × ${fmt(next.room.width, 2)} m với ${next.racks.length} khối kệ. Hãy kiểm tra lại vị trí và số tầng.`);
+        const { floor, doors, original, blocked } = normalizeLayout({ room: data.room, floor: data.floor, doors: data.doors, original: data.original, blocked: data.blocked });
+        detected = { room: data.room, floor, doors: doors || [], original: original || [], blocked: blocked || [], sizeSource: data.sizeSource };
+        designFromDrawing();
     } catch (err) {
-        const why = err instanceof TypeError ? 'Không kết nối được server.' : err.message;
-        message('layout-status', `${why}${drawing?.isPdf ? '' : ' Bạn vẫn có thể bấm "Trải làm nền sàn" để tự đặt kệ theo bản vẽ.'}`, 'error');
-    } finally { btn.disabled = false; }
+        if (mine !== job) return;
+        why = err instanceof TypeError ? 'Không kết nối được server.' : err.message;
+        designWithoutAi(why);
+    } finally { if (mine === job) btn.disabled = false; }
+}
+$('btn-ai').onclick = analyzeDrawing;
+['aiLen', 'aiWid'].forEach((id) => $(id).addEventListener('change', () => { // nhập kích thước thật: tính lại ngay, không gọi AI nữa
+    if (!drawing || $('btn-ai').disabled) return;
+    if (detected) designFromDrawing(); else designWithoutAi('Chưa có kết quả đọc bản vẽ.');
+}));
+
+$('btn-optimize').onclick = () => {
+    const fixed = state.racks.filter((r) => r.type === 'static');
+    if (!state.original && fixed.length) state.original = fixed.map((r) => { const q = rackRect(r); return { x: q.x0, z: q.z0, l: q.x1 - q.x0, w: q.z1 - q.z0 }; });
+    if (!redesign()) { message('layout-status', 'Kho hiện tại quá nhỏ để đặt hệ thống shuttle.', 'error'); return; }
+    if (mode !== 'shuttle') setMode('shuttle');
+    setArrange(false);
+    refresh({ room: true });
+    setCamera('overview');
+    message('layout-status', 'Đã thiết kế lại kho cho shuttle.');
+    renderResult();
 };
+$('btn-see-old').onclick = () => setMode('traditional');
+$('btn-see-new').onclick = () => setMode('shuttle');
 
 $('btn-underlay').onclick = () => {
     if (!drawing || drawing.isPdf) return;
@@ -1154,7 +1372,7 @@ function download(name, text, type) {
 }
 $('btn-template').onclick = () => download('mau-layout-kho.csv', '\uFEFF' + CSV_TEMPLATE, 'text/csv;charset=utf-8');
 $('btn-export').onclick = () => download('layout-kho.json', serializeLayout(state), 'application/json');
-$('btn-reset').onclick = () => { trad = { aisle: 3, tiers: 4 }; applyLayout(defaultLayout(), 'Đã đưa kho về cấu hình mặc định.'); };
+$('btn-reset').onclick = () => { job++; drawing = null; detected = null; $('btn-ai').disabled = false; $('drawing-box').hidden = true; trad = { aisle: 3, tiers: 4 }; applyLayout(defaultLayout(), 'Đã đưa kho về cấu hình mặc định.'); };
 $('btn-sample').onclick = async () => {
     try {
         const res = await fetch('layout.json');
@@ -1211,10 +1429,13 @@ function frame(now, forcedDt) {
     axisRenderer.render(axisScene, axisCamera);
 }
 
+// Khung 3D không bao giờ được cuộn (trình duyệt có thể tự cuộn khi chuyển tiêu điểm vào ô trong bảng)
+for (const el of [viewport, $('app-container'), $('floating-panel')]) el.addEventListener('scroll', () => { el.scrollTop = 0; el.scrollLeft = 0; });
 window.addEventListener('resize', resize);
 state = loadSaved() || defaultLayout();
 resize();
 refresh({ room: true });
+renderResult();
 overview();
 fly.t = 1;
 renderer.setAnimationLoop((t) => frame(performance.now()));

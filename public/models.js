@@ -120,6 +120,20 @@ export function cargoAssets() {
     return cargoLib;
 }
 
+let liteLib = null;
+function liteAssets() {
+    if (!liteLib) {
+        const { mat } = cargoAssets();
+        liteLib = {
+            mat, pallet: bx(1, PALLET_H, 1, 0, PALLET_H / 2, 0, 0xb98a54),
+            cargo: [
+                buildCargoGeometry(1, 1, 1, [0xd2a566], false), buildCargoGeometry(1, 1, 1, [0xdfc094], false), buildCargoGeometry(1, 1, 1, [0x3f87c9], true)
+            ].slice(0, VARIANTS)
+        };
+    }
+    return liteLib;
+}
+
 /** Kích thước hàng theo ô kệ: chừa khe hở với cột và tầng trên. */
 export function loadSize(cellX, pitchZ, tierH) {
     return {
@@ -166,7 +180,7 @@ export function createLabel(text, color) {
     g.fillStyle = color; g.beginPath(); g.roundRect(6, 6, 308, 84, 22); g.fill();
     g.strokeStyle = '#fff'; g.lineWidth = 5; g.stroke();
     g.fillStyle = '#fff'; g.font = 'bold 44px Segoe UI, Arial, sans-serif';
-    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 160, 50);
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 160, 50, 290);
     const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true }));
     s.scale.set(1.5, 0.45, 1); s.renderOrder = 20;
@@ -260,19 +274,20 @@ export function poseShuttle(g, s, time) {
 
 // ------------------------------------------------------------ KỆ SHUTTLE ---
 /** Hình một tầng kệ: cột, dầm, ray làn chứa, ray đường chính. Gốc y = 0 ở mặt ray. */
-export function createTierGeometry(spec, side) {
-    const { cols, rows, aisleRow, cellX, pitchZ, tierH } = spec;
+export function createTierGeometry(spec, { side, liftRows }) {
+    const { cols, rows, aisles, cellX, pitchZ, tierH } = spec;
     const W = cols * cellX, D = rows * pitchZ;
     const X = (c) => (c + 0.5) * cellX - W / 2, Z = (r) => (r + 0.5) * pitchZ - D / 2;
-    const p = [], POST = 0x3d6fb0, BEAM = 0x54616f, RAIL = 0xe8842a, MAIN = 0x2f9be6, LEDGE = 0xb9651c;
+    const p = [], POST = 0x3d6fb0, BEAM = 0x54616f, RAIL = 0xe8842a, MAIN = 0x2f9be6, LEDGE = 0xb9651c, DECK = 0x23577d;
     for (let r = 0; r <= rows; r++) {
         const z = r * pitchZ - D / 2;
         for (let c = 0; c <= cols; c++) p.push(bx(0.075, tierH, 0.075, c * cellX - W / 2, tierH / 2 - 0.15, z, POST));
         p.push(bx(W, 0.05, 0.05, 0, -0.105, z, BEAM));
     }
-    const rx = cellX * 0.36, lx = cellX / 2 - 0.075;
+    const rx = cellX * 0.36, lx = cellX / 2 - 0.075, rz = pitchZ * 0.34;
+    const spans = [-1, ...aisles, rows].slice(0, -1).map((a, i) => [a + 1, i < aisles.length ? aisles[i] : rows]).filter(([a, b]) => b > a);
     for (let c = 0; c < cols; c++) {
-        for (const [a, b] of [[0, aisleRow], [aisleRow + 1, rows]]) {
+        for (const [a, b] of spans) {
             const len = (b - a) * pitchZ, z = ((a + b) / 2) * pitchZ - D / 2;
             for (const s of [-1, 1]) {
                 p.push(bx(0.07, 0.05, len, X(c) + s * rx, -0.055, z, RAIL));                  // ray xe chạy
@@ -280,20 +295,18 @@ export function createTierGeometry(spec, side) {
             }
         }
     }
-    // Đường chính: mặt sàn thao tác + 2 ray, kéo dài tới thang nâng
-    const lc = side < 0 ? -1 : cols;
-    const x0 = Math.min(X(0), X(lc)) - cellX / 2, x1 = Math.max(X(cols - 1), X(lc)) + cellX / 2;
-    p.push(bx(x1 - x0, 0.03, pitchZ * 0.94, (x0 + x1) / 2, -0.09, Z(aisleRow), 0x23577d));
-    for (const s of [-1, 1]) p.push(bx(x1 - x0, 0.05, 0.07, (x0 + x1) / 2, -0.055, Z(aisleRow) + s * pitchZ * 0.34, MAIN));
-    // Đoạn ray rẽ vào hai thang nâng
-    const k = Math.min(2, aisleRow, rows - 1 - aisleRow);
-    for (const s of [-1, 1]) {
-        const len = (k - 0.5 - 0.5) * pitchZ;
-        if (len < 0.1) continue;
-        const z = Z(aisleRow) + s * (pitchZ / 2 + len / 2);
-        p.push(bx(cellX * 0.94, 0.03, len, X(lc), -0.09, z, 0x23577d));
-        for (const q of [-1, 1]) p.push(bx(0.07, 0.05, len, X(lc) + q * rx, -0.055, z, MAIN));
+    // Các đường chính, kéo dài tới đường trung chuyển ở đầu kệ
+    const mid = side < 0 ? -1 : cols;
+    const x0 = Math.min(X(0), X(mid)) - cellX / 2, x1 = Math.max(X(cols - 1), X(mid)) + cellX / 2;
+    for (const a of aisles) {
+        p.push(bx(x1 - x0, 0.03, pitchZ * 0.94, (x0 + x1) / 2, -0.09, Z(a), DECK));
+        for (const s of [-1, 1]) p.push(bx(x1 - x0, 0.05, 0.07, (x0 + x1) / 2, -0.055, Z(a) + s * rz, MAIN));
     }
+    // Đường trung chuyển nối các đường chính với hai thang nâng
+    const used = [...aisles, ...liftRows], lo = Math.min(...used), hi = Math.max(...used), len = (hi - lo + 1) * pitchZ, zc = (Z(lo) + Z(hi)) / 2;
+    p.push(bx(cellX * 0.94, 0.028, len, X(mid), -0.092, zc, DECK));
+    for (const q of [-1, 1]) p.push(bx(0.07, 0.05, len, X(mid) + q * rx, -0.056, zc, MAIN));
+    for (const r of [lo, hi + 1]) for (const q of [-1, 1]) p.push(bx(0.075, tierH, 0.075, X(mid) + q * (cellX / 2 - 0.04), tierH / 2 - 0.15, r * pitchZ - D / 2, POST));
     return merge(p);
 }
 
@@ -307,8 +320,8 @@ export function createSelectiveTierGeometry(cols, cellX, depth, tierH) {
 
 /** Pallet xếp trong một tầng, dùng InstancedMesh để vẽ hàng trăm pallet nhẹ máy. */
 export class TierLoads {
-    constructor(capacity, size) {
-        const A = cargoAssets();
+    constructor(capacity, size, lite = false) {
+        const A = lite ? liteAssets() : cargoAssets(); // kho rất lớn: dùng hình đơn giản để không giật
         this.size = size;
         this.group = new THREE.Group();
         const mk = (geo, mat) => {
@@ -352,11 +365,11 @@ export function createLift(cellX, pitchZ, height, isInbound) {
     const shaft = new THREE.Mesh(new THREE.BoxGeometry(w, height, d), MAT.shaft);
     shaft.position.y = height / 2;
     g.add(shaft);
-    // Bàn nâng có ray để shuttle chạy vào và gờ đỡ pallet
-    const rx = cellX * 0.36;
+    // Bàn nâng có ray dọc trục X để shuttle chạy vào và gờ đỡ pallet hai bên
+    const rz = pitchZ * 0.34;
     const plat = new THREE.Mesh(merge([
-        bx(w - 0.12, 0.06, d - 0.08, 0, -0.11, 0, 0xf1b90f),
-        ...[-1, 1].flatMap((s) => [bx(0.07, 0.05, d - 0.08, s * rx, -0.055, 0, 0x59636f), bx(0.05, SUPPORT_Y + 0.08, d - 0.1, s * (cellX / 2 - 0.09), SUPPORT_Y / 2 - 0.04, 0, 0xd39e00)])
+        bx(w - 0.08, 0.06, d - 0.12, 0, -0.11, 0, 0xf1b90f),
+        ...[-1, 1].flatMap((s) => [bx(w - 0.08, 0.05, 0.07, 0, -0.055, s * rz, 0x59636f), bx(w - 0.1, SUPPORT_Y + 0.08, 0.05, 0, SUPPORT_Y / 2 - 0.04, s * (pitchZ / 2 - 0.09), 0xd39e00)])
     ]), MAT.solid);
     g.add(plat);
     g.userData = { plat };
@@ -378,6 +391,26 @@ export function createConveyor(len, width, withScanner) {
         p.push(bx(0.14, 0.14, width + 0.34, x, H, 0, 0xecf0f1), bx(0.16, 0.05, width * 0.6, x, H - 0.09, 0, 0xe01b24));
     }
     return new THREE.Mesh(merge(p), MAT.solid);
+}
+
+/** Bàn chuyển hướng ở góc cua của băng tải. */
+export function createTurntable(size) {
+    const y = CONV_TOP;
+    return new THREE.Mesh(merge([
+        bx(size, 0.12, size, 0, y - 0.09, 0, 0x4b5663), cyl(size * 0.42, 0.03, 'y', 0, y - 0.02, 0, 0xb8c2cb, 28),
+        bx(size * 0.5, y - 0.15, size * 0.5, 0, (y - 0.15) / 2, 0, 0x39424c)
+    ]), MAT.solid);
+}
+
+/** Khung cửa kho. Trục X của nhóm là hướng đi vào trong kho. */
+export function createGate(width, height, text, color) {
+    const p = [], css = cssColor(color);
+    for (const s of [-1, 1]) p.push(bx(0.22, height, 0.22, 0, height / 2, s * (width / 2 + 0.11), color));
+    p.push(bx(0.24, 0.35, width + 0.44, 0, height + 0.17, 0, color), bx(0.05, 0.02, width, 0, 0.02, 0, 0xffd21f));
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(merge(p), MAT.solid));
+    if (text) { const l = createLabel(text, css); l.scale.set(3.4, 1.02, 1); l.position.y = height + 1.1; g.add(l); }
+    return g;
 }
 
 export function createForklift() {

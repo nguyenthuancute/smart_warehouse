@@ -87,16 +87,24 @@ const clamp01 = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 const r2 = (v) => Math.round(v * 100) / 100;
 const clampInt = (v, lo, hi, def) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : def);
 
-const LAYOUT_PROMPT = `Bạn là hệ thống thị giác máy tính đọc bản vẽ mặt bằng kho 4-Way Shuttle.
+const LAYOUT_PROMPT = `Bạn là hệ thống thị giác máy tính đọc bản vẽ mặt bằng nhà kho (kho kệ truyền thống hoặc kho tự động).
 QUY ƯỚC TỌA ĐỘ: mọi toạ độ là số từ 0.0 đến 1.0 và CHUẨN HOÁ THEO HỘP BAO NGOÀI CÙNG CỦA TƯỜNG NHÀ KHO
 (KHÔNG phải theo cả bức ảnh; bỏ qua lề, logo, đường kích thước). x: 0 = mép trái, 1 = mép phải. z: 0 = mép trên, 1 = mép dưới.
 Trả về:
 1) length_m, width_m: kích thước tổng thể (mét) của nhà kho nếu đọc được từ các đường kích thước trên bản vẽ
    (đổi feet-inch sang mét: 1 ft = 0.3048 m). Không đọc được thì để null. length_m theo chiều ngang (x), width_m theo chiều dọc (z).
+   est_length_m, est_width_m: LUÔN ước lượng kích thước tổng thể (mét) dựa vào vật chuẩn trên bản vẽ:
+   ô pallet khoảng 1,2 m; dãy kệ đơn sâu khoảng 1,1 m; xe nâng dài khoảng 3 m; cửa hàng rộng khoảng 3-4 m.
 2) floor: đa giác (≥3 điểm, theo thứ tự quanh chu vi) là đường bao sàn nhà kho.
 3) walls: các đoạn tường [x1,z1,x2,z2] gồm tường bao ngoài và tường ngăn phòng chính (văn phòng, WC, cầu thang). Bỏ qua cửa đi (để hở khoảng trống).
+   KHÔNG coi kệ, băng tải, xe nâng là tường.
 4) racks: MỖI KHỐI KỆ LIÊN TỤC là MỘT phần tử, KHÔNG tách theo từng ô pallet. Với mỗi khối cho hộp bao
-   x_min, z_min, x_max, z_max của toàn bộ khối. Không nhận diện văn phòng/WC/cầu thang là kệ.
+   x_min, z_min, x_max, z_max của toàn bộ khối. Không nhận diện văn phòng/WC/cầu thang/băng tải/xe nâng là kệ.
+   Hai dãy kệ cách nhau một khoảng hở thì tách thành hai phần tử.
+5) doors: mọi cửa trên tường bao ngoài, mỗi cửa là đoạn [x1,z1,x2,z2] nằm trên tường. kind = "cargo" nếu là cửa hàng/cửa cuốn/dock
+   (rộng, xe nâng hoặc xe tải ra vào được), kind = "person" nếu là cửa đi cho người.
+6) blocked: hộp bao các khu vực cố định không thể đặt kệ (văn phòng, WC, cầu thang, phòng kỹ thuật). Không có thì để mảng rỗng.
+   KHÔNG đưa kệ, băng tải, xe nâng hay khoảng sàn trống vào đây.
 Chỉ trả về JSON.`;
 
 // Model chính và các model dự phòng khi Google quá tải (đổi được bằng biến GEMINI_MODELS, cách nhau dấu phẩy)
@@ -142,9 +150,27 @@ function aiErrorMessage(e) {
     return 'AI chưa phân tích được bản vẽ này. Hãy thử lại hoặc dùng ảnh rõ hơn.';
 }
 
+/** Chọn kích thước kho: số người dùng nhập > số ghi trên bản vẽ > AI ước lượng. aspect = dài / rộng đo trên ảnh. */
+function pickSize(ai, { userLength, userWidth, aspect }) {
+    const ok = (v) => v >= 3 && v < 500;
+    const read = ok(ai.length_m) && ok(ai.width_m), est = ok(ai.est_length_m) && ok(ai.est_width_m);
+    const ratio = aspect > 0.05 && aspect < 20 ? aspect
+        : read ? ai.length_m / ai.width_m : est ? ai.est_length_m / ai.est_width_m : 1.5;
+    const cap = (v) => Math.min(499, Math.max(3, v));
+    if (ok(userLength) && ok(userWidth)) return { L: userLength, W: userWidth, source: 'user' };
+    if (ok(userLength)) return { L: userLength, W: cap(userLength / ratio), source: 'user' };
+    if (ok(userWidth)) return { L: cap(userWidth * ratio), W: userWidth, source: 'user' };
+    if (read) return { L: ai.length_m, W: ai.width_m, source: 'drawing' };
+    if (ok(ai.length_m)) return { L: ai.length_m, W: cap(ai.length_m / ratio), source: 'drawing' };
+    if (ok(ai.width_m)) return { L: cap(ai.width_m * ratio), W: ai.width_m, source: 'drawing' };
+    // Giữ diện tích AI ước lượng nhưng nắn lại đúng tỷ lệ đo trên ảnh
+    const area = est ? ai.est_length_m * ai.est_width_m : 500;
+    return { L: cap(Math.sqrt(area * ratio)), W: cap(Math.sqrt(area / ratio)), source: 'estimate' };
+}
+
 app.post('/api/analyze-layout', async (req, res) => {
     try {
-        const { imageBase64, realWidth, realLength, userLength, userWidth } = req.body;
+        const { imageBase64, userLength, userWidth, aspect } = req.body;
 
         if (!process.env.GEMINI_API_KEY) {
             return res.status(503).json({ success: false, message: "Server chưa cài GEMINI_API_KEY nên chưa dùng được nhận diện AI." });
@@ -170,25 +196,25 @@ app.post('/api/analyze-layout', async (req, res) => {
                     properties: {
                         length_m: { type: "NUMBER", nullable: true },
                         width_m: { type: "NUMBER", nullable: true },
+                        est_length_m: { type: "NUMBER", nullable: true },
+                        est_width_m: { type: "NUMBER", nullable: true },
+                        doors: { type: "ARRAY", items: { type: "OBJECT", properties: { x1: num, z1: num, x2: num, z2: num, kind: { type: "STRING" } }, required: ["x1", "z1", "x2", "z2", "kind"] } },
+                        blocked: { type: "ARRAY", items: { type: "OBJECT", properties: { x_min: num, z_min: num, x_max: num, z_max: num }, required: ["x_min", "z_min", "x_max", "z_max"] } },
                         floor: { type: "ARRAY", items: { type: "OBJECT", properties: { x: num, z: num }, required: ["x", "z"] } },
                         walls: { type: "ARRAY", items: { type: "OBJECT", properties: { x1: num, z1: num, x2: num, z2: num }, required: ["x1", "z1", "x2", "z2"] } },
                         racks: { type: "ARRAY", items: { type: "OBJECT", properties: { x_min: num, z_min: num, x_max: num, z_max: num }, required: ["x_min", "z_min", "x_max", "z_max"] } }
                     },
-                    required: ["floor", "walls", "racks"]
+                    required: ["floor", "walls", "racks", "doors", "blocked"]
                 }
             }
         };
 
         const aiData = await askGemini(genAI, config, [
-            "Phân tích mặt bằng kho này: kích thước, đường bao sàn, tường và các khối kệ.",
+            "Phân tích mặt bằng kho này: kích thước, đường bao sàn, tường, các khối kệ, cửa và khu vực cố định.",
             { inlineData: { data: base64Data, mimeType } }
         ]);
 
-        // Kích thước thật: ưu tiên số người dùng nhập > số AI đọc từ bản vẽ > kích thước hiện tại
-        const L = (userLength > 0 && userLength < 500) ? userLength
-            : (aiData.length_m > 5 && aiData.length_m < 500) ? aiData.length_m : (realLength || 55.9);
-        const W = (userWidth > 0 && userWidth < 500) ? userWidth
-            : (aiData.width_m > 5 && aiData.width_m < 500) ? aiData.width_m : (realWidth || 20.4);
+        const { L, W, source } = pickSize(aiData, { userLength, userWidth, aspect });
         const toX = (p) => r2(clamp01(p) * L);
         const toZ = (p) => r2(clamp01(p) * W);
 
@@ -222,7 +248,18 @@ app.post('/api/analyze-layout', async (req, res) => {
             };
         });
 
-        res.json({ success: true, room: { length: r2(L), width: r2(W) }, floor, walls, racks });
+        // Hộp bao kệ gốc, cửa và khu vực cố định theo mét: dùng để tự thiết kế lại kho cho shuttle
+        const box = (r) => {
+            const x = toX(Math.min(r.x_min, r.x_max)), z = toZ(Math.min(r.z_min, r.z_max));
+            return { x, z, l: r2(toX(Math.max(r.x_min, r.x_max)) - x), w: r2(toZ(Math.max(r.z_min, r.z_max)) - z) };
+        };
+        const big = (b) => b.l > 0.3 && b.w > 0.3;
+        const original = (aiData.racks || []).map(box).filter(big);
+        const blocked = (aiData.blocked || []).map(box).filter(big);
+        const doors = (aiData.doors || []).map((d) => ({ x1: toX(d.x1), z1: toZ(d.z1), x2: toX(d.x2), z2: toZ(d.z2), kind: d.kind === 'person' ? 'person' : 'cargo' }))
+            .filter((d) => Math.hypot(d.x2 - d.x1, d.z2 - d.z1) > 0.5);
+
+        res.json({ success: true, room: { length: r2(L), width: r2(W) }, sizeSource: source, floor, walls, racks, original, blocked, doors });
     } catch (error) {
         console.error("Lỗi AI Gemini:", error);
         res.status(502).json({ success: false, message: aiErrorMessage(error) });

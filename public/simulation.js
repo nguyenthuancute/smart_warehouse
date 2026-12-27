@@ -4,6 +4,7 @@
 //
 // Quy tắc vận hành:
 //  - Xe chỉ chạy trên ray: đường chính (dọc trục X) -> rẽ 90° vào làn chứa (dọc trục Z).
+//  - Kệ lớn có nhiều đường chính, nối với nhau và với thang nâng bằng đường trung chuyển ở đầu kệ.
 //  - Hàng xếp từ trong ra ngoài, lấy từ ngoài vào trong => xe chở hàng không đi xuyên pallet.
 //  - Mỗi tầng chỉ có 1 xe được di chuyển tại một thời điểm (khóa tầng); xe chờ đỗ trong làn.
 //  - Đổi tầng phải đi qua thang nâng.
@@ -23,19 +24,22 @@ const shuffle = (a) => {
 };
 
 export class BlockSim {
-    constructor(spec, { side = -1, conv = 3.8, maxTier = Infinity, auto = true, slots = null } = {}) {
+    constructor(spec, access, { maxTier = Infinity, auto = true, slots = null } = {}) {
         this.spec = spec;
+        const { side, liftRows, paths } = access;
         this.side = side;
-        this.conv = conv;
+        this.paths = paths;       // tuyến băng tải: các điểm [x, z] từ tâm thang nâng ra tới cửa
+        this.pathLen = { in: this.lengthOf(paths.in), out: this.lengthOf(paths.out) };
+        this.defineLanes();
         this.auto = auto;
         this.dt = 0;
         this.time = 0;
         this.W = spec.cols * spec.cellX;
         this.D = spec.rows * spec.pitchZ;
-        this.liftCol = side < 0 ? -1 : spec.cols;
-        const k = Math.min(2, spec.aisleRow, spec.rows - 1 - spec.aisleRow);
+        this.midCol = side < 0 ? -1 : spec.cols;   // đường trung chuyển nối các đường chính với thang nâng
+        this.liftCol = this.midCol + side;
         const mk = (name, row) => ({ name, row, y: CONV_TOP - SUPPORT_Y, owner: null, load: null, rider: null });
-        this.lifts = { in: mk('in', spec.aisleRow - k), out: mk('out', spec.aisleRow + k) };
+        this.lifts = { in: mk('in', liftRows[0]), out: mk('out', liftRows[1]) };
         this.baseLiftY = CONV_TOP - SUPPORT_Y;
         this.queue = [];
         this.pallets = new Set();  // pallet đang di chuyển (trên băng tải / thang / xe)
@@ -63,12 +67,35 @@ export class BlockSim {
     X(c) { return (c + 0.5) * this.spec.cellX - this.W / 2; }
     Z(r) { return (r + 0.5) * this.spec.pitchZ - this.D / 2; }
     tierY(t) { return BASE_Y + (t - 1) * this.spec.tierH; }
-    /** Vị trí x trên băng tải, tính theo khoảng cách ra ngoài kể từ mép thang nâng. */
-    convX(d) { return this.X(this.liftCol) + this.side * (this.spec.cellX / 2 + d); }
+    lengthOf(p) { return p.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0); }
+    /** Tọa độ trên tuyến băng tải, cách tâm thang nâng d mét. */
+    pathAt(name, d) {
+        const p = this.paths[name];
+        for (let i = 1; i < p.length; i++) {
+            const [ax, az] = p[i - 1], [bx, bz] = p[i], len = Math.hypot(bx - ax, bz - az);
+            if (d <= len || i === p.length - 1) { const k = len ? Math.min(1, d / len) : 0; return [ax + (bx - ax) * k, az + (bz - az) * k]; }
+            d -= len;
+        }
+        return p[0];
+    }
+
+    /** Chia các hàng thành dải làn: mỗi dải phục vụ bởi một đường chính, xếp từ sát đường chính vào sâu. */
+    defineLanes() {
+        const { rows, aisles } = this.spec;
+        this.bands = []; this.bandOf = []; this.aisleOf = [];
+        aisles.forEach((a, i) => {
+            const prev = i ? aisles[i - 1] : -1, next = i < aisles.length - 1 ? aisles[i + 1] : rows;
+            const up = i ? Math.floor((a - prev - 1) / 2) : a, down = i < aisles.length - 1 ? Math.ceil((next - a - 1) / 2) : rows - 1 - a;
+            this.bands.push(Array.from({ length: up }, (_, k) => a - 1 - k), Array.from({ length: down }, (_, k) => a + 1 + k));
+            this.aisleOf[a] = a;
+        });
+        this.bands.forEach((b, i) => b.forEach((r) => { this.bandOf[r] = i; this.aisleOf[r] = aisles[i >> 1]; }));
+        this.storeRows = rows - aisles.length;
+    }
 
     // ---------------------------------------------------------- ô chứa hàng ---
     initSlots(prev) {
-        const { tiers, cols, rows, aisleRow, fill } = this.spec;
+        const { tiers, cols, rows, fill } = this.spec;
         for (let t = 1; t <= tiers; t++) {
             this.slots[t] = [];
             for (let c = 0; c < cols; c++) {
@@ -78,8 +105,8 @@ export class BlockSim {
         const sameShape = prev && prev.length === tiers + 1 && prev[1]?.length === cols && prev[1][0]?.length === rows;
         for (let t = 1; t <= tiers; t++) {
             for (let c = 0; c < cols; c++) {
-                for (const lane of [-1, 1]) {
-                    const cells = this.laneRows(lane).reverse(); // từ trong ra ngoài
+                for (const band of this.bands) {
+                    const cells = [...band].reverse(); // từ trong ra ngoài
                     if (sameShape) cells.forEach((r) => { this.slots[t][c][r].full = prev[t][c][r].full; this.slots[t][c][r].v = prev[t][c][r].v; });
                     else {
                         const want = cells.length * fill;
@@ -89,23 +116,15 @@ export class BlockSim {
                 }
             }
         }
-        if (aisleRow < 0) throw new Error('aisleRow');
     }
 
-    /** Các hàng của một làn, sắp từ sát đường chính vào sâu bên trong. lane = -1 (phía trên) hoặc 1 (phía dưới). */
-    laneRows(lane) {
-        const { rows, aisleRow } = this.spec;
-        const out = [];
-        for (let r = aisleRow + lane; r >= 0 && r < rows; r += lane) out.push(r);
-        return out;
-    }
     slot(t, c, r) { return this.slots[t][c][r]; }
     touch(t) { this.version[t]++; }
 
     /** Ô trống sâu nhất còn đi tới được. */
-    inTarget(t, c, lane) {
+    inTarget(t, c, band) {
         let best = null;
-        for (const r of this.laneRows(lane)) {
+        for (const r of this.bands[band]) {
             const s = this.slot(t, c, r);
             if (s.full || s.res) break;
             best = r;
@@ -113,15 +132,15 @@ export class BlockSim {
         return best;
     }
     /** Pallet ngoài cùng của làn. */
-    outTarget(t, c, lane) {
-        for (const r of this.laneRows(lane)) {
+    outTarget(t, c, band) {
+        for (const r of this.bands[band]) {
             const s = this.slot(t, c, r);
             if (s.full) return s.res ? null : r;
             if (s.res) return null;
         }
         return null;
     }
-    get capacity() { return this.spec.cols * (this.spec.rows - 1) * this.spec.tiers; }
+    get capacity() { return this.spec.cols * this.storeRows * this.spec.tiers; }
     stored(maxT = this.spec.tiers) {
         let n = 0;
         for (let t = 1; t <= maxT; t++) for (const col of this.slots[t]) for (const s of col) if (s.full) n++;
@@ -129,18 +148,17 @@ export class BlockSim {
     }
 
     // ------------------------------------------------------------ giao việc ---
-    laneBusy(t, c, lane, self) {
-        const { aisleRow } = this.spec;
+    laneBusy(t, c, band, self) {
         return this.shuttles.some((o) => {
             if (o === self) return false;
-            if (o.tier === t && o.c === c && Math.sign(o.r - aisleRow) === lane) return true;
-            return !!o.task && o.task.t === t && o.task.c === c && Math.sign(o.task.r - aisleRow) === lane;
+            if (o.tier === t && o.c === c && this.bandOf[o.r] === band) return true;
+            return !!o.task && o.task.t === t && o.task.c === c && this.bandOf[o.task.r] === band;
         });
     }
 
     findTarget(type, t, self) {
         const lanes = [];
-        for (let c = 0; c < this.spec.cols; c++) for (const l of [-1, 1]) lanes.push([c, l]);
+        for (let c = 0; c < this.spec.cols; c++) this.bands.forEach((_, b) => lanes.push([c, b]));
         for (const [c, l] of shuffle(lanes)) {
             if (this.laneBusy(t, c, l, self)) continue;
             const r = type === 'in' ? this.inTarget(t, c, l) : this.outTarget(t, c, l);
@@ -156,7 +174,7 @@ export class BlockSim {
         const manual = this.queue.length > 0;
         if (manual) types = [...new Set(this.queue)];
         else if (this.auto) {
-            const ratio = this.stored(this.maxTier) / (this.spec.cols * (this.spec.rows - 1) * this.maxTier);
+            const ratio = this.stored(this.maxTier) / (this.spec.cols * this.storeRows * this.maxTier);
             const goal = this.spec.fill;
             if (ratio < goal - 0.05) types = ['in', 'out'];
             else if (ratio > goal + 0.05) types = ['out', 'in'];
@@ -184,7 +202,7 @@ export class BlockSim {
     enqueue(type) {
         const pending = this.queue.filter((q) => q === type).length
             + this.shuttles.filter((s) => s.task && s.task.type === type && !s.task.done).length;
-        const cells = this.spec.cols * (this.spec.rows - 1) * this.maxTier;
+        const cells = this.spec.cols * this.storeRows * this.maxTier;
         const full = this.stored(this.maxTier);
         if (type === 'in' ? cells - full - pending <= 0 : full - pending <= 0) return false;
         if (this.queue.length >= 20) return false;
@@ -226,33 +244,56 @@ export class BlockSim {
 
     // ---------------------------------------------------------- băng tải ---
     spawnInbound() {
-        const p = { v: Math.floor(Math.random() * VARIANTS), x: this.convX(this.conv - 0.5), z: this.Z(this.lifts.in.row), y: CONV_TOP, tier: 1, free: false };
+        const p = { v: Math.floor(Math.random() * VARIANTS), line: 'in', d: Math.max(this.edge, this.pathLen.in - 0.5), y: CONV_TOP, tier: 1 };
         this.convIn.push(p);
         this.pallets.add(p);
+        this.slide(p, p.d);
     }
+    get edge() { return this.spec.cellX / 2 + 0.6; } // vị trí chờ ngay trước thang nâng
     moveConveyor() {
+        const last = Math.max(this.edge, this.pathLen.in - 0.5);
         this.convIn.forEach((p, i) => {
-            const d = 0.6 + i * 1.25;
-            p.hidden = i > 0 && d > this.conv - 0.4;
-            const goal = this.convX(Math.min(d, Math.max(0.3, this.conv - 0.5)));
-            this.slide(p, goal);
+            const d = this.edge + i * 1.25;
+            p.hidden = i > 0 && d > last + 0.1;
+            this.slide(p, Math.min(d, last));
         });
     }
+    /** Di chuyển pallet dọc tuyến băng tải tới vị trí cách thang nâng `goal` mét. */
     slide(p, goal) {
-        const rem = goal - p.x, st = V_CONV * this.dt;
-        p.x = Math.abs(rem) <= st ? goal : p.x + Math.sign(rem) * st;
-        return p.x === goal;
+        const rem = goal - p.d, st = V_CONV * this.dt;
+        p.d = Math.abs(rem) <= st ? goal : p.d + Math.sign(rem) * st;
+        [p.x, p.z] = this.pathAt(p.line, p.d);
+        return p.d === goal;
     }
 
     // ------------------------------------------------- các bước vận hành ---
     *wait(sec) { for (let t = 0; t < sec; t += this.dt) yield; }
 
-    /** Lộ trình theo ray: làn hiện tại -> đường chính -> làn đích (chỉ rẽ vuông góc). */
+    /** Lộ trình theo ray, chỉ rẽ vuông góc: làn -> đường chính -> đường trung chuyển -> thang nâng (hoặc làn khác). */
     planRoute(s, c, r) {
-        const a = this.spec.aisleRow;
-        const pts = s.c === c ? [{ c, r }] : [{ c: s.c, r: a }, { c, r: a }, { c, r }];
-        let pc = s.c, pr = s.r;
-        return pts.filter((p) => { const keep = p.c !== pc || p.r !== pr; if (keep) { pc = p.c; pr = p.r; } return keep; });
+        const { cols } = this.spec, inRack = (q) => q.c >= 0 && q.c < cols;
+        const from = { c: s.c, r: s.r }, to = { c, r };
+        // Đoạn từ một ô ra tới trục đường chung (đường chính của làn hoặc đường trung chuyển)
+        const exit = (q) => (inRack(q) ? { c: q.c, r: this.aisleOf[q.r] } : { c: this.midCol, r: q.r });
+        const A = exit(from), B = exit(to);
+        let pts;
+        if (from.c === to.c && inRack(from) && A.r === B.r) pts = [to];
+        else {
+            pts = [A];
+            if (A.r !== B.r) pts.push({ c: this.midCol, r: A.r }, { c: this.midCol, r: B.r });
+            pts.push(B, to);
+        }
+        // Bỏ điểm trùng và gộp các đoạn thẳng hàng để xe không dừng giữa chừng
+        const out = [];
+        let prev = from;
+        for (const p of pts) {
+            if (p.c === prev.c && p.r === prev.r) continue;
+            const before = out.length > 1 ? out[out.length - 2] : from, last = out[out.length - 1];
+            if (last && ((before.c === last.c && last.c === p.c && (last.r - before.r) * (p.r - last.r) > 0)
+                || (before.r === last.r && last.r === p.r && (last.c - before.c) * (p.c - last.c) > 0))) out.pop();
+            out.push(p); prev = p;
+        }
+        return out;
     }
 
     *travel(s, c, r, label) {
@@ -306,8 +347,7 @@ export class BlockSim {
 
     /** Xe đi thang nâng sang tầng khác. */
     *ride(s, L, t) {
-        const a = this.spec.aisleRow;
-        yield* this.travel(s, this.liftCol, a, `Ra thang để sang tầng ${t}`);
+        yield* this.travel(s, this.midCol, L.row, `Ra thang để sang tầng ${t}`);
         s.state = 'Chờ thang nâng'; s.mode = 'wait';
         yield* this.acquire(L, s);
         yield* this.moveLift(L, this.tierY(s.tier));
@@ -319,14 +359,14 @@ export class BlockSim {
         L.rider = null;
         s.tier = t; s.y = this.tierY(t);
         if (from !== t) this.token[from] = null;
-        yield* this.travel(s, this.liftCol, a, 'Rời thang nâng');
+        yield* this.travel(s, this.midCol, L.row, 'Rời thang nâng');
     }
 
     *inbound(s, k) {
-        const L = this.lifts.in, a = this.spec.aisleRow;
+        const L = this.lifts.in;
         if (s.tier !== k.t) yield* this.ride(s, L, k.t);
         else {
-            yield* this.travel(s, this.liftCol, a, 'Đến thang nhập');
+            yield* this.travel(s, this.midCol, L.row, 'Đến thang nhập');
             s.state = 'Chờ thang nâng'; s.mode = 'wait';
             yield* this.acquire(L, s);
         }
@@ -335,13 +375,13 @@ export class BlockSim {
         const P = this.convIn.shift();
         k.pallet = P;
         P.hidden = false;
-        while (!this.slide(P, this.X(this.liftCol))) yield;
+        while (!this.slide(P, 0)) yield;
         L.load = P;
         yield* this.moveLift(L, this.tierY(k.t));
         yield* this.travel(s, this.liftCol, L.row, 'Vào thang lấy hàng');
         L.load = null; s.load = P;
         yield* this.plate(s, true);
-        yield* this.travel(s, this.liftCol, a, 'Đưa hàng ra khỏi thang');
+        yield* this.travel(s, this.midCol, L.row, 'Đưa hàng ra khỏi thang');
         L.owner = null;
         yield* this.travel(s, k.c, k.r, `Chở hàng vào ô C${k.c + 1}-H${k.r + 1}`);
         yield* this.plate(s, false);
@@ -353,17 +393,17 @@ export class BlockSim {
     }
 
     *outbound(s, k) {
-        const L = this.lifts.out, a = this.spec.aisleRow;
+        const L = this.lifts.out;
         if (s.tier !== k.t) { yield* this.ride(s, L, k.t); L.owner = null; }
         yield* this.travel(s, k.c, k.r, `Đến lấy hàng ô C${k.c + 1}-H${k.r + 1}`);
         const slot = this.slot(k.t, k.c, k.r);
-        const P = { v: slot.v, x: s.x, z: s.z, y: s.y + SUPPORT_Y, tier: k.t };
+        const P = { v: slot.v, line: 'out', d: 0, x: s.x, z: s.z, y: s.y + SUPPORT_Y, tier: k.t };
         slot.full = false; k.picked = true;
         this.touch(k.t);
         this.pallets.add(P);
         s.load = P; k.pallet = P;
         yield* this.plate(s, true);
-        yield* this.travel(s, this.liftCol, a, 'Chở hàng ra thang xuất');
+        yield* this.travel(s, this.midCol, L.row, 'Chở hàng ra thang xuất');
         slot.res = false;
         s.state = 'Chờ thang nâng'; s.mode = 'wait';
         yield* this.acquire(L, s);
@@ -371,7 +411,7 @@ export class BlockSim {
         yield* this.travel(s, this.liftCol, L.row, 'Đưa hàng vào thang');
         yield* this.plate(s, false);
         s.load = null; L.load = P; k.done = true;
-        yield* this.travel(s, this.liftCol, a, 'Rời thang nâng');
+        yield* this.travel(s, this.midCol, L.row, 'Rời thang nâng');
         L.owner = 'job';
         this.jobs.push(this.shipOut(L, P));
     }
@@ -379,9 +419,9 @@ export class BlockSim {
     *shipOut(L, P) {
         yield* this.moveLift(L, this.baseLiftY);
         L.load = null; P.tier = 1;
-        while (!this.slide(P, this.convX(0.6))) yield;
+        while (!this.slide(P, Math.min(this.edge, this.pathLen.out))) yield;
         L.owner = null;
-        while (!this.slide(P, this.convX(Math.max(0.6, this.conv - 0.5)))) yield;
+        while (!this.slide(P, Math.max(this.edge, this.pathLen.out - 0.5))) yield;
         this.counts.out++;
         yield* this.wait(1.2);
         this.pallets.delete(P);
@@ -407,15 +447,15 @@ export class BlockSim {
     }
 
     parkingLane(t, s, nearCol) {
-        const { cols, aisleRow } = this.spec;
+        const { cols } = this.spec;
         let best = null, bestScore = Infinity;
         for (let c = 0; c < cols; c++) {
-            for (const l of [-1, 1]) {
-                if (this.laneBusy(t, c, l, s)) continue;
-                const r = aisleRow + l;
-                const score = Math.abs(c - nearCol) + (this.slot(t, c, r).full ? 6 : 0);
+            this.bands.forEach((rows, b) => {
+                if (!rows.length || this.laneBusy(t, c, b, s)) return;
+                const r = rows[0];
+                const score = Math.abs(c - nearCol) + (this.slot(t, c, r).full ? 6 : 0) + (s.tier ? Math.abs(this.aisleOf[r] - s.r) : 0);
                 if (score < bestScore) { bestScore = score; best = { c, r }; }
-            }
+            });
         }
         return best;
     }

@@ -38,7 +38,7 @@
                                 <tbody>
                                     <tr><td>Sức chứa (pallet)</td><td id="kpi-trad-cap">-</td><td id="kpi-shuttle-cap" class="highlight-val">-</td></tr>
                                     <tr><td>Diện tích chứa hàng</td><td id="kpi-trad-den">-</td><td id="kpi-shuttle-den" class="highlight-val">-</td></tr>
-                                    <tr><td>Tỷ lệ lối đi</td><td id="kpi-trad-aisle">-</td><td id="kpi-shuttle-aisle" class="highlight-val">-</td></tr>
+                                    <tr><td id="kpi-aisle-label">Tỷ lệ lối đi</td><td id="kpi-trad-aisle">-</td><td id="kpi-shuttle-aisle" class="highlight-val">-</td></tr>
                                     <tr><td>Pallet / m²</td><td id="kpi-trad-m2">-</td><td id="kpi-shuttle-m2" class="highlight-val">-</td></tr>
                                     <tr><td>Tự động hóa</td><td>Xe nâng tay/điện</td><td class="highlight-val">Shuttle + Thang nâng</td></tr>
                                 </tbody>
@@ -67,24 +67,34 @@
                         <div class="collapsible-content">
                             <label id="drop-zone" for="layoutUpload">
                                 <b>Chọn hoặc kéo thả file layout vào đây</b>
-                                <span>CSV, JSON, ảnh PNG/JPG hoặc PDF bản vẽ</span>
+                                <span>Ảnh hoặc PDF bản vẽ: tự tối ưu thành kho shuttle.<br>CSV, JSON: mở đúng như trong file.</span>
                             </label>
                             <input type="file" id="layoutUpload" accept=".json,.csv,.txt,.pdf,image/png,image/jpeg,image/webp">
                             <div id="drawing-box" hidden>
                                 <img id="drawing-preview" alt="Bản vẽ đã chọn">
                                 <div class="form-group">
-                                    <label>Kích thước thật của kho trên bản vẽ (m):</label>
+                                    <label>Kích thước thật của kho (m), theo chiều bản vẽ:</label>
                                     <div class="input-group">
-                                        <input type="number" id="aiLen" placeholder="Dài" min="3" step="0.1">
-                                        <input type="number" id="aiWid" placeholder="Rộng" min="3" step="0.1">
+                                        <input type="number" id="aiLen" placeholder="Chiều ngang" aria-label="Chiều ngang" min="3" step="0.1">
+                                        <input type="number" id="aiWid" placeholder="Chiều dọc" aria-label="Chiều dọc" min="3" step="0.1">
                                     </div>
                                 </div>
                                 <div class="chip-grid">
-                                    <button class="btn-primary" id="btn-ai">Nhận diện kệ bằng AI</button>
+                                    <button class="btn-primary" id="btn-ai">Đọc lại bằng AI</button>
                                     <button class="btn-secondary" id="btn-underlay">Trải làm nền sàn</button>
                                 </div>
                             </div>
                             <p class="status-msg" id="layout-status" role="status"></p>
+                            <div id="optimize-result" hidden>
+                                <b>Phương án tối ưu cho shuttle</b>
+                                <dl id="optimize-list"></dl>
+                                <p class="hint" id="optimize-note"></p>
+                                <div class="chip-grid">
+                                    <button class="chip-btn" id="btn-see-old">Xem kho cũ</button>
+                                    <button class="chip-btn" id="btn-see-new">Xem kho mới</button>
+                                </div>
+                            </div>
+                            <button class="btn-primary" id="btn-optimize">Tối ưu kho hiện tại cho shuttle</button>
                             <div class="chip-grid">
                                 <button class="chip-btn" id="btn-template">Tải file mẫu CSV</button>
                                 <button class="chip-btn" id="btn-export">Lưu layout hiện tại</button>
@@ -156,8 +166,8 @@
                                     <select id="cfg-block"></select>
                                 </div>
                                 <div class="field-grid">
-                                    <label>Số cột<input type="number" id="cfgCols" min="1" max="40"></label>
-                                    <label>Số hàng chứa hàng<input type="number" id="cfgRows" min="2" max="40"></label>
+                                    <label>Số cột<input type="number" id="cfgCols" min="1" max="100"></label>
+                                    <label>Số hàng chứa hàng<input type="number" id="cfgRows" min="2" max="56"></label>
                                     <label>Số tầng<input type="number" id="cfgTiers" min="1" max="12"></label>
                                     <label>Cao mỗi tầng (m)<input type="number" id="cfgTierH" min="0.8" max="3" step="0.05"></label>
                                     <label>Rộng ô (m)<input type="number" id="cfgCellX" min="0.9" max="2.5" step="0.05"></label>
