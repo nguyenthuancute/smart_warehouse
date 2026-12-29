@@ -4,13 +4,17 @@ import {
     clamp, round2, defaultLayout, makeShuttleRack, makeStaticRack, maxShuttles, MAX_RACKS,
     normalizeLayout, serializeLayout, parseCsv, CSV_TEMPLATE,
     footprint, rackCenter, rackRect, rackHeight, localSize, localRectToWorld, overlaps, insideRoom,
-    findAccess, traditionalPlan, computeKpis, computeKpisFromOriginal, selectiveCells, storeRows, totalRows, planAisles, pathLength
+    findAccess, computeKpis, computeKpisFromOriginal, storeRows, totalRows, planAisles, pathLength
 } from './layout-io.js';
 import { optimizeLayout } from './optimizer.js';
+import { ForkliftSim, tradModel, prepareTrad, FORK } from './forklift.js';
+import { ShuttleFleet, ForkliftFleet } from './experiment.js';
+import { defaultEquipment, readEquipment } from './equipment.js';
+import { initLab } from './lab.js';
 import { BlockSim, BASE_Y, SUPPORT_Y, CONV_TOP, VARIANTS } from './simulation.js';
 import {
     createShuttle, poseShuttle, shuttleColor, cssColor, createTierGeometry, createSelectiveTierGeometry,
-    createStaticRackGeometry, TierLoads, createLoadMesh, loadSize, createLift, createConveyor, createTurntable, createGate, createForklift, MAT
+    createStaticRackGeometry, TierLoads, createLoadMesh, loadSize, createLift, createConveyor, createTurntable, createGate, createForklift, createReachTruck, createLabel, MAT
 } from './models.js';
 
 const $ = (id) => document.getElementById(id);
@@ -64,13 +68,14 @@ let mode = 'shuttle';                 // 'shuttle' | 'traditional'
 let tierFilter = Infinity;            // hiển thị đến tầng nào (Infinity = tất cả)
 let simSpeed = 1;
 let autoRun = true;
+let demand = null;                    // { rate, t, next, id, trad, shuttle } khi chạy theo nhu cầu
 let selectedId = null;                // kệ đang chọn
 let underlay = null;                  // ảnh bản vẽ trải dưới sàn
 let follow = null;                    // số thứ tự shuttle đang bám (từ 1)
-const tradStats = { in: 0, out: 0 };
+const eq = defaultEquipment();        // thông số thiết bị, dùng chung cho 3D và thí nghiệm
 
 const views = new Map();              // id -> BlockView | StaticView
-const tradViews = new Map();          // id -> TradView
+let tradWorld = null;                 // kho truyền thống có xe nâng chạy
 const shuttleRacks = () => state.racks.filter((r) => r.type === 'shuttle');
 const rackById = (id) => state.racks.find((r) => r.id === id);
 
@@ -80,13 +85,14 @@ function rackName(r) {
 }
 
 function save() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify({ layout: JSON.parse(serializeLayout(state)), trad })); } catch { /* trình duyệt chặn lưu trữ */ }
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ layout: JSON.parse(serializeLayout(state)), trad, eq })); } catch { /* trình duyệt chặn lưu trữ */ }
 }
 function loadSaved() {
     try {
         const d = JSON.parse(localStorage.getItem(STORE_KEY));
         if (!d) return null;
         if (d.trad) trad = { aisle: clamp(+d.trad.aisle || 3, 1.5, 6), tiers: clamp(Math.round(d.trad.tiers) || 4, 1, 12) };
+        Object.assign(eq, readEquipment(d.eq));
         return normalizeLayout(d.layout);
     } catch { return null; }
 }
@@ -214,7 +220,7 @@ class BlockView extends RackView {
         this.key = key;
         this.spec = { ...rack };
         this.firstNo = firstNo;
-        const sim = this.sim = new BlockSim(this.spec, access, { auto: autoRun, maxTier: tierFilter, slots });
+        const sim = this.sim = new BlockSim(this.spec, access, { auto: autoRun && !demand, maxTier: tierFilter, slots, eq });
         this.size = loadSize(rack.cellX, rack.pitchZ, rack.tierH);
 
         const tierGeo = createTierGeometry(rack, access);
@@ -340,104 +346,103 @@ class BlockView extends RackView {
     }
 }
 
-/** Kho truyền thống dựng trên đúng phần diện tích của cụm shuttle tương ứng. */
-class TradView extends RackView {
-    constructor(rack, side, key, prev) {
-        super(rack);
+/** Kho truyền thống: kệ, hàng và các xe nâng đang làm việc. */
+class TradWorld {
+    constructor(key, prev) {
         this.key = key;
-        const plan = this.plan = traditionalPlan(rack, trad.aisle);
-        const cx = side * rack.cellX / 2, z0 = -plan.envD / 2;
-        this.cx = cx; this.z0 = z0;
-        const size = loadSize(rack.cellX, rack.pitchZ, rack.tierH);
-        const geo = createSelectiveTierGeometry(plan.cols, rack.cellX, rack.pitchZ, rack.tierH);
-        this.loads = [null]; this.tiers = [null]; this.slots = [null];
-        for (let t = 1; t <= trad.tiers; t++) {
-            const g = new THREE.Group(), y = BASE_Y + (t - 1) * rack.tierH;
-            plan.rowsZ.forEach((z) => { const m = new THREE.Mesh(geo, MAT.solid); m.position.set(cx, y, z0 + z); g.add(m); });
-            const cells = [];
-            plan.rowsZ.forEach((z) => {
-                for (let c = 0; c < plan.cols; c++) {
-                    cells.push({ x: cx + (c + 0.5 - plan.cols / 2) * rack.cellX, y: y + SUPPORT_Y, z: z0 + z, v: Math.floor(Math.random() * VARIANTS), full: Math.random() < rack.fill });
-                }
-            });
-            const old = prev && prev.slots[t];
-            if (old && old.length === cells.length) cells.forEach((c, i) => { c.full = old[i].full; c.v = old[i].v; });
-            const loads = new TierLoads(cells.length, size);
-            loads.set(cells.filter((c) => c.full));
+        const model = this.model = prepareTrad(tradModel(state, trad));
+        const sim = this.sim = new ForkliftSim(model, { eq, auto: autoRun && !demand, maxTier: tierFilter, slots: prev?.sim.slots });
+        this.group = new THREE.Group();
+        this.tiers = [null]; this.loads = [null]; this.seen = [0];
+        const depth = Math.max(0.9, Math.min(...model.cells.map((c) => c.half * 2)));
+        this.size = loadSize(1.22, Math.min(1.3, depth + 0.1), model.tierH);
+        for (let t = 1; t <= model.tiers; t++) {
+            const g = new THREE.Group();
+            for (const r of model.racks) {
+                if (r.hidden) continue;
+                const m = new THREE.Mesh(createSelectiveTierGeometry(r.n, r.long / r.n, Math.max(0.9, r.short), model.tierH), MAT.solid);
+                m.position.set(r.cx, sim.tierY(t) - SUPPORT_Y, r.cz);
+                if (r.alongZ) m.rotation.y = Math.PI / 2;
+                g.add(m);
+            }
+            const loads = new TierLoads(model.cells.length, this.size, model.cells.length * model.tiers > 6000);
             g.add(loads.group);
             this.group.add(g);
-            this.tiers[t] = g; this.loads[t] = loads; this.slots[t] = cells;
+            this.tiers[t] = g; this.loads[t] = loads; this.seen[t] = 0;
         }
-        plan.aislesZ.forEach((z, i) => {
-            const lane = new THREE.Mesh(new THREE.PlaneGeometry(plan.envW, Math.max(0.3, trad.aisle - 0.3)).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x4a4f36, roughness: 1 }));
-            lane.position.set(cx, 0.02, z0 + z);
-            this.group.add(lane);
-            if (i < 2) {
-                const f = createForklift();
-                f.position.set(cx + (i ? 1 : -1) * plan.envW * 0.2, 0, z0 + z);
-                if (i) f.rotation.y = Math.PI;
-                this.group.add(f);
-            }
+        for (const l of model.lanes) {
+            const m = new THREE.Mesh(new THREE.PlaneGeometry(l.l, l.w).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x4a4f36, roughness: 1 }));
+            m.position.set(l.x, 0.02, l.z);
+            this.group.add(m);
+        }
+        // Cửa giao nhận của xe nâng khi bản vẽ không có cửa
+        if (!(state.doors || []).some((d) => d.kind === 'cargo')) {
+            const g = createGate(3.5, 3, 'Cửa hàng', 0xc9853a);
+            g.position.set(model.door.x, 0, model.door.z);
+            g.rotation.y = model.door.nx ? 0 : Math.PI / 2;
+            this.group.add(g);
+        }
+        this.bots = [];
+        this.syncTrucks();
+        scene.add(this.group);
+        this.update(0);
+    }
+    syncTrucks() {
+        for (const b of this.bots) { [b.m, ...b.strips].forEach((o) => { this.group.remove(o); disposeTree(o); }); }
+        this.bots = this.sim.trucks.map((s, i) => {
+            const no = i + 1, color = shuttleColor(i + 1), m = createReachTruck();
+            const label = createLabel(`Xe nâng ${no}`, cssColor(color));
+            label.position.y = 3; m.add(label);
+            const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 });
+            const strips = [0, 1, 2, 3, 4, 5].map(() => new THREE.Mesh(new THREE.BoxGeometry(1, 0.012, 1), mat));
+            this.group.add(m, ...strips);
+            return { s, m, no, color, strips, label, held: null };
         });
     }
     showTiers(n) { for (let t = 1; t < this.tiers.length; t++) this.tiers[t].visible = t <= n; }
-    toggle(wantFull, maxT) {
-        const pool = [];
-        this.slots.forEach((cells, t) => { if (cells && t <= maxT) cells.forEach((c) => { if (c.full !== wantFull) pool.push([t, c]); }); });
-        if (!pool.length) return false;
-        const [t, c] = pool[Math.floor(Math.random() * pool.length)];
-        c.full = wantFull;
-        this.loads[t].set(this.slots[t].filter((x) => x.full));
-        return true;
-    }
-}
-
-/** Kho cũ dựng đúng vị trí các dãy kệ đọc từ bản vẽ. */
-class OriginalView {
-    constructor(key, tierH) {
-        this.key = key;
-        this.group = new THREE.Group();
-        this.loads = [null]; this.tiers = [null]; this.slots = [null];
-        const rows = state.original.map((o) => ({ o, ...selectiveCells(o) }));
-        const total = rows.reduce((s, r) => s + r.n * r.deep, 0);
-        const size = loadSize(1.2, 1.2, tierH);
-        for (let t = 1; t <= trad.tiers; t++) {
-            const g = new THREE.Group(), y = BASE_Y + (t - 1) * tierH, cells = [];
-            for (const { o, n, deep, long, short, alongZ } of rows) {
-                const cx = o.x + o.l / 2, cz = o.z + o.w / 2;
-                const m = new THREE.Mesh(createSelectiveTierGeometry(n, long / n, Math.max(0.9, short), tierH), MAT.solid);
-                m.position.set(cx, y, cz);
-                if (alongZ) m.rotation.y = Math.PI / 2;
-                g.add(m);
-                for (let i = 0; i < n; i++) for (let k = 0; k < deep; k++) {
-                    const a = ((i + 0.5) / n - 0.5) * long, b = ((k + 0.5) / deep - 0.5) * short;
-                    cells.push({ x: cx + (alongZ ? b : a), y: y + SUPPORT_Y, z: cz + (alongZ ? a : b), v: Math.floor(Math.random() * VARIANTS), full: Math.random() < 0.7 });
-                }
-            }
-            const loads = new TierLoads(total, size);
-            loads.set(cells.filter((c) => c.full));
-            g.add(loads.group);
-            this.group.add(g);
-            this.tiers[t] = g; this.loads[t] = loads; this.slots[t] = cells;
+    update(dt) {
+        const { sim, model } = this;
+        if (sim.trucks.length !== eq.fkCount) { sim.setTrucks(eq.fkCount); for (let t = 1; t <= model.tiers; t++) sim.slots[t].forEach((q) => { q.res = false; }); this.syncTrucks(); }
+        if (dt > 0) sim.step(dt);
+        for (let t = 1; t <= model.tiers; t++) {
+            if (this.seen[t] === sim.version[t]) continue;
+            this.seen[t] = sim.version[t];
+            const y = sim.tierY(t), items = [];
+            sim.slots[t].forEach((q, i) => { if (q.full) items.push({ x: model.cells[i].x, y, z: model.cells[i].z, v: q.v }); });
+            this.loads[t].set(items);
         }
-        scene.add(this.group);
+        for (const b of this.bots) {
+            const { s, m } = b, { carriage, mast } = m.userData, out = s.reach * s.span;
+            m.position.set(s.x, 0, s.z);
+            m.rotation.y = -s.heading;
+            carriage.position.set(out, s.fork, 0);
+            mast.scale.y = Math.max(1, (s.fork + 0.9) / 2.3);
+            b.label.position.y = Math.max(3, s.fork + 1.9);
+            b.label.visible = !(mode === 'traditional' && follow === b.no);
+            const v = s.load ? s.load.v : null;
+            if (v !== b.held) {
+                if (b.load) carriage.remove(b.load);
+                b.load = null; b.held = v;
+                if (v !== null) { b.load = createLoadMesh(v, this.size); b.load.children.forEach((c) => { c.userData.shared = true; }); b.load.position.set(FORK, 0.02, 0); b.load.rotation.y = Math.PI / 2; carriage.add(b.load); }
+            }
+            const pts = [[s.x, s.z], ...s.route];
+            b.strips.forEach((q, i) => {
+                q.visible = showRoute && i < pts.length - 1;
+                if (!q.visible) return;
+                const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
+                q.position.set((x0 + x1) / 2, 0.035, (z0 + z1) / 2);
+                q.scale.set(Math.abs(x1 - x0) + 0.12, 1, Math.abs(z1 - z0) + 0.12);
+            });
+        }
     }
-    showTiers(n) { for (let t = 1; t < this.tiers.length; t++) this.tiers[t].visible = t <= n; }
     dispose() { scene.remove(this.group); disposeTree(this.group); this.loads.forEach((l) => l && l.dispose()); }
 }
-OriginalView.prototype.toggle = TradView.prototype.toggle;
-const ORIGINAL = '__kho-cu';
 
 // =========================================================== ĐỒNG BỘ CẢNH 3D ===
 /** Dựng lại những kệ có thay đổi; kệ chỉ đổi vị trí thì giữ nguyên hàng và xe. */
 function syncRacks() {
     const alive = new Set(state.racks.map((r) => r.id));
-    for (const map of [views, tradViews]) for (const [id, v] of map) if (!alive.has(id) && !(id === ORIGINAL && state.original)) { v.dispose(); map.delete(id); }
-    if (state.original) {
-        for (const [id, v] of tradViews) if (id !== ORIGINAL) { v.dispose(); tradViews.delete(id); }
-        const tierH = shuttleRacks()[0]?.tierH ?? 1.5, key = JSON.stringify([state.original, trad.tiers, tierH]), old = tradViews.get(ORIGINAL);
-        if (!old || old.key !== key) { old?.dispose(); tradViews.set(ORIGINAL, new OriginalView(key, tierH)); }
-    }
+    for (const [id, v] of views) if (!alive.has(id)) { v.dispose(); views.delete(id); }
     let no = 1;
     for (const r of state.racks) {
         const { x, z, ...shape } = r;
@@ -458,21 +463,19 @@ function syncRacks() {
             views.set(r.id, v);
         }
         no += r.shuttles;
-        if (state.original) continue;
-        const tk = JSON.stringify([shape, access.side, trad]);
-        const oldT = tradViews.get(r.id);
-        if (oldT && oldT.key === tk) oldT.place(r);
-        else {
-            const v = new TradView(r, access.side, tk, oldT && JSON.parse(oldT.key)[0].fill === r.fill ? oldT : null);
-            oldT?.dispose();
-            tradViews.set(r.id, v);
-        }
+    }
+    // Kho truyền thống chỉ phụ thuộc mặt bằng, dựng lại khi mặt bằng đổi
+    const key = JSON.stringify([state.room, state.floor, state.original || state.racks.map(({ shuttles, tiers, aisles, ...r }) => r), state.blocked, state.doors, state.gate, trad]);
+    if (!tradWorld || tradWorld.key !== key) {
+        const w = new TradWorld(key, tradWorld);
+        tradWorld?.dispose();
+        tradWorld = w;
     }
     if (follow && !findBot(follow)) stopFollow();
 }
 
 const blockViews = () => shuttleRacks().map((r) => views.get(r.id)).filter(Boolean);
-const allBots = () => blockViews().flatMap((v) => v.bots.map((b) => ({ ...b, view: v })));
+const allBots = () => (mode === 'shuttle' ? blockViews() : [tradWorld]).flatMap((v) => v.bots.map((b) => ({ ...b, view: v })));
 const findBot = (no) => allBots().find((b) => b.no === no);
 
 function applyVisibility() {
@@ -485,15 +488,14 @@ function applyVisibility() {
         ghostOf = { view: bot.view, tier: level };
     }
     for (const r of state.racks) {
-        const v = views.get(r.id), tv = tradViews.get(r.id);
+        const v = views.get(r.id);
         if (r.type === 'shuttle') {
             v.group.visible = isShuttle;
             v.showTiers(limit, ghostOf && ghostOf.view === v ? ghostOf.tier : 0);
-            if (tv) { tv.group.visible = !isShuttle; tv.showTiers(tierFilter); }
         } else { v.group.visible = isShuttle || !state.original; v.showTiers(limit); }
     }
-    const old = tradViews.get(ORIGINAL);
-    if (old) { old.group.visible = !isShuttle; old.showTiers(tierFilter); }
+    tradWorld.group.visible = !isShuttle;
+    tradWorld.showTiers(tierFilter);
     if (oldDoors) { oldDoors.visible = !isShuttle; newGate.visible = isShuttle; }
 }
 
@@ -504,6 +506,8 @@ function refresh({ room = false } = {}) {
     const top = maxTierNow();
     if (tierFilter !== Infinity && tierFilter > top) tierFilter = Infinity;
     blockViews().forEach((v) => v.sim.setMaxTier(tierFilter));
+    tradWorld.sim.setMaxTier(tierFilter);
+    linkDemand();
     applyVisibility();
     renderTierButtons();
     renderFollowButtons();
@@ -553,13 +557,14 @@ const botWorld = (b, out) => b.view.group.localToWorld(out.set(b.s.x, b.s.y + 0.
 function startFollow(no) {
     const b = findBot(no);
     if (!b) return;
-    if (mode !== 'shuttle') setMode('shuttle');
     follow = no;
+    // Shuttle: đứng gần, nhìn chéo. Xe nâng: nhìn từ trên nóc kệ xuống lối đi để không bị kệ che
+    const eye = mode === 'shuttle' ? new THREE.Vector3(-1.35, 1.9, 1.75) : new THREE.Vector3(-3, Math.max(9, tradWorld.model.tiers * tradWorld.model.tierH + 5), 3.4);
     botWorld(b, anchor);
     controls.enablePan = false;
     // Đi vào gần xe; người dùng vẫn zoom / xoay tự do quanh xe
     fly = {
-        t: 0, dur: 0.9, p0: camera.position.clone().sub(anchor), p1: new THREE.Vector3(-1.35, 1.9, 1.75),
+        t: 0, dur: 0.9, p0: camera.position.clone().sub(anchor), p1: eye,
         q0: controls.target.clone().sub(anchor), q1: new THREE.Vector3()
     };
     applyVisibility();
@@ -654,8 +659,7 @@ function castFrom(e) {
 
 function pickRack(e) {
     castFrom(e);
-    if (mode === 'traditional' && state.original) return null; // kho cũ giữ nguyên như bản vẽ
-    const list = state.racks.map((r) => (mode === 'traditional' && r.type === 'shuttle' ? tradViews : views).get(r.id)?.hit).filter(Boolean);
+    const list = state.racks.filter((r) => mode === 'shuttle' || (r.type === 'static' && !state.original)).map((r) => views.get(r.id)?.hit).filter(Boolean);
     return ray.intersectObjects(list, false)[0] || null;
 }
 
@@ -689,15 +693,14 @@ function setArrange(on) {
 
 function updateOutlines() {
     for (const r of state.racks) {
-        for (const v of [views.get(r.id), tradViews.get(r.id)]) {
-            if (!v) continue;
-            v.outline.visible = arrange;
-            v.outline.material.color.setHex(drag?.rack === r && drag.problem ? 0xff4d4d : r.id === selectedId ? 0xffd34d : 0x7f8ba3);
-        }
+        const v = views.get(r.id);
+        if (!v) continue;
+        v.outline.visible = arrange;
+        v.outline.material.color.setHex(drag?.rack === r && drag.problem ? 0xff4d4d : r.id === selectedId ? 0xffd34d : 0x7f8ba3);
     }
 }
 
-function moveView(r) { views.get(r.id)?.place(r); tradViews.get(r.id)?.place(r); }
+function moveView(r) { views.get(r.id)?.place(r); }
 
 // Nghe ở phần tử cha, pha capture: chặn OrbitControls xoay camera khi đang kéo kệ
 container.addEventListener('pointerdown', (e) => {
@@ -763,12 +766,12 @@ canvas.addEventListener('pointerup', (e) => {
 canvas.addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.id) cancelDrag(); });
 
 canvas.addEventListener('dblclick', (e) => { // nhấp đúp vào xe để bám theo
-    if (mode !== 'shuttle' || arrange) return;
+    if (arrange) return;
     castFrom(e);
     let best = null, bestD = Infinity;
     for (const b of allBots()) {
         const p = botWorld(b, new THREE.Vector3());
-        if (ray.ray.distanceToPoint(p) < 0.8) { const d = p.distanceTo(camera.position); if (d < bestD) { bestD = d; best = b.no; } }
+        if (ray.ray.distanceToPoint(p) < (mode === 'shuttle' ? 0.8 : 1.4)) { const d = p.distanceTo(camera.position); if (d < bestD) { bestD = d; best = b.no; } }
     }
     if (best) startFollow(best);
 });
@@ -854,6 +857,7 @@ const maxTierNow = () => (mode === 'traditional' && state.original ? trad.tiers 
 function setTier(n) {
     tierFilter = n;
     blockViews().forEach((v) => { v.sim.setMaxTier(n); });
+    tradWorld.sim.setMaxTier(n);
     applyVisibility();
     renderTierButtons();
     updateStatus();
@@ -876,22 +880,19 @@ function renderTierButtons() {
 function renderFollowButtons() {
     const box = $('follow-buttons'), list = $('shuttle-status');
     box.replaceChildren(); list.replaceChildren();
-    if (mode !== 'shuttle') {
-        const p = document.createElement('p');
-        p.className = 'hint'; p.textContent = 'Chuyển sang Kho 4-Way Shuttle để theo dõi từng xe.';
-        list.append(p);
-    } else {
+    {
+        const word = mode === 'shuttle' ? 'Shuttle' : 'Xe nâng';
         for (const b of allBots()) {
             const chip = document.createElement('button');
-            chip.className = 'chip-btn'; chip.textContent = `Bám Shuttle ${b.no}`;
+            chip.className = 'chip-btn'; chip.textContent = `Bám ${word} ${b.no}`;
             chip.dataset.follow = b.no; chip.dataset.color = cssColor(b.color);
             chip.onclick = () => startFollow(b.no);
             box.append(chip);
             const row = document.createElement('button');
-            row.className = 'sh-row'; row.dataset.follow = b.no; row.title = `Bám theo Shuttle ${b.no}`;
+            row.className = 'sh-row'; row.dataset.follow = b.no; row.title = `Bám theo ${word} ${b.no}`;
             const dot = document.createElement('i'); dot.style.background = cssColor(b.color);
             const txt = document.createElement('span'), name = document.createElement('b'), st = document.createElement('em'), lvl = document.createElement('span');
-            name.textContent = `Shuttle ${b.no}`;
+            name.textContent = `${word} ${b.no}`;
             txt.append(name, st); row.append(dot, txt, lvl);
             row.onclick = () => startFollow(b.no);
             row._st = st; row._lvl = lvl;
@@ -903,23 +904,18 @@ function renderFollowButtons() {
 
 function updateStatus() {
     let stored = 0, cap = 0, cin = 0, cout = 0, rate = 0;
-    if (mode === 'shuttle') {
-        for (const v of blockViews()) {
-            const { sim } = v;
-            stored += sim.stored(); cap += sim.capacity; cin += sim.counts.in; cout += sim.counts.out;
-            if (sim.time > 60) rate += (sim.counts.in + sim.counts.out) / sim.time * 3600;
-        }
-        const bots = allBots();
-        document.querySelectorAll('.sh-row').forEach((row) => {
-            const b = bots.find((x) => x.no === +row.dataset.follow);
-            if (!b) return;
-            row._st.textContent = b.s.state;
-            row._lvl.textContent = `Tầng ${b.s.tier}${b.s.load ? ' · có hàng' : ''}`;
-        });
-    } else {
-        for (const v of tradViews.values()) for (const cells of v.slots) if (cells) { cap += cells.length; stored += cells.filter((c) => c.full).length; }
-        cin = tradStats.in; cout = tradStats.out;
+    for (const { sim } of mode === 'shuttle' ? blockViews() : [tradWorld]) {
+        stored += sim.stored(); cap += sim.capacity; cin += sim.counts.in; cout += sim.counts.out;
+        if (sim.time > 60) rate += (sim.counts.in + sim.counts.out) / sim.time * 3600;
     }
+    const bots = allBots();
+    document.querySelectorAll('.sh-row').forEach((row) => {
+        const b = bots.find((x) => x.no === +row.dataset.follow);
+        if (!b) return;
+        row._st.textContent = b.s.state;
+        row._lvl.textContent = mode === 'shuttle' ? `Tầng ${b.s.tier}${b.s.load ? ' · có hàng' : ''}` : b.s.load ? 'có hàng' : '';
+    });
+    renderDemand();
     $('st-fill').textContent = cap ? `${fmt(stored / cap * 100)}%` : '-';
     $('st-fill').title = `${fmt(stored)} / ${fmt(cap)} pallet`;
     $('st-in').textContent = fmt(cin);
@@ -991,8 +987,8 @@ function renderRackList() {
 }
 
 function setMode(m) {
+    if (m !== mode) stopFollow();
     mode = m;
-    if (m !== 'shuttle') stopFollow();
     $('btn-mode-trad').classList.toggle('active', m === 'traditional');
     $('btn-mode-shuttle').classList.toggle('active', m === 'shuttle');
     document.querySelectorAll('[data-focus="shuttle"],[data-focus="lift"],[data-focus="conveyor"]').forEach((b) => { b.disabled = m !== 'shuttle'; b.style.opacity = b.disabled ? 0.45 : ''; });
@@ -1015,16 +1011,22 @@ document.querySelectorAll('#explore-buttons .chip-btn').forEach((btn) => {
         if (btn.dataset.focus === 'shuttle') { startFollow(views.get(r.id).firstNo); return; }
         stopFollow();
         camKind = null; markCamera();
-        const v = views.get(r.id), { sim } = v, tv = tradViews.get(r.id), isT = mode === 'traditional';
+        const v = views.get(r.id), { sim } = v;
         const H = rackHeight(r), a = r.aisles[Math.floor((r.aisles.length - 1) / 2)];
-        if (isT && state.original) { overview(); return; }
+        if (mode === 'traditional') {
+            const { model } = tradWorld, d = model.door, q = model.racks.find((k) => !k.hidden);
+            if (btn.dataset.focus === 'forklift') { startFollow(1); return; }
+            const at = btn.dataset.focus === 'rack' ? new THREE.Vector3(q.cx, H * 0.4, q.cz) : new THREE.Vector3(d.x + d.nx * 3, 1, d.z + d.nz * 3);
+            flyTo(at.clone().add(new THREE.Vector3(6, 6, 7)), at);
+            return;
+        }
         const near = sim.pathAt('in', sim.pathLen.in * 0.6), end = sim.pathAt('out', sim.pathLen.out), liftZ = (sim.Z(sim.lifts.in.row) + sim.Z(sim.lifts.out.row)) / 2;
         const spots = {
             rack: [0, H * 0.45, 0, Math.max(9, sim.W)],
-            aisle: isT ? [tv.cx, 1, tv.z0 + tv.plan.aislesZ[0], 8] : [sim.X(sim.midCol), H * 0.8, sim.Z(a), 8],
+            aisle: [sim.X(sim.midCol), H * 0.8, sim.Z(a), 8],
             lift: [sim.X(sim.liftCol), H * 0.4, liftZ, Math.max(8, H * 1.3)],
             conveyor: [near[0], CONV_TOP, liftZ === near[1] ? liftZ : (liftZ + near[1]) / 2, 7],
-            forklift: isT ? [tv.cx - tv.plan.envW * 0.2, 1, tv.z0 + tv.plan.aislesZ[0], 6] : [v.forklift ? v.forklift.position.x : end[0] + sim.side * (state.gate ? 1.5 : 0), 1, end[1], 7]
+            forklift: [v.forklift ? v.forklift.position.x : end[0] + sim.side * (state.gate ? 1.5 : 0), 1, end[1], 7]
         };
         const [x, y, z, d] = spots[btn.dataset.focus];
         const target = v.group.localToWorld(new THREE.Vector3(x, y, z));
@@ -1037,10 +1039,8 @@ document.querySelectorAll('#explore-buttons .chip-btn').forEach((btn) => {
 function manualIO(type) {
     const word = type === 'in' ? 'nhập' : 'xuất';
     if (mode === 'traditional') {
-        const ok = [...tradViews.values()].some((v) => v.toggle(type === 'in', tierFilter));
-        if (ok) tradStats[type]++;
-        message('io-status', ok ? `Đã ${word} 1 pallet.` : type === 'in' ? 'Kho đã đầy, không nhập thêm được.' : 'Kho đang trống, không còn hàng để xuất.', ok ? '' : 'error');
-        updateStatus();
+        const ok = tradWorld.sim.enqueue(type);
+        message('io-status', ok ? `Đã giao lệnh ${word}, xe nâng sẽ làm ngay sau việc hiện tại.` : tradWorld.sim.queue.length >= 20 ? 'Hàng chờ đã đủ 20 lệnh, đợi xe xử lý bớt.' : type === 'in' ? 'Kho đã đầy, không nhập thêm được.' : 'Kho đang trống, không còn hàng để xuất.', ok ? '' : 'error');
         return;
     }
     const list = blockViews().sort((a, b) => a.sim.queue.length - b.sim.queue.length);
@@ -1050,13 +1050,53 @@ function manualIO(type) {
 }
 $('btn-inbound').onclick = () => manualIO('in');
 $('btn-outbound').onclick = () => manualIO('out');
-$('chk-auto').onchange = (e) => { autoRun = e.target.checked; blockViews().forEach((v) => { v.sim.auto = autoRun; }); };
+$('chk-auto').onchange = (e) => { autoRun = e.target.checked; linkDemand(); };
 document.querySelectorAll('#speed-buttons .tier-btn').forEach((btn) => {
     btn.onclick = () => {
         document.querySelectorAll('#speed-buttons .tier-btn').forEach((b) => b.classList.toggle('active', b === btn));
         simSpeed = parseFloat(btn.dataset.speed);
     };
 });
+
+// --- Chạy theo nhu cầu: hai kho nhận cùng một danh sách lệnh ---
+function linkDemand() {
+    const sims = [...blockViews().map((v) => v.sim), tradWorld.sim];
+    sims.forEach((s) => { s.auto = autoRun && !demand; });
+    if (!demand) { sims.forEach((s) => { s.orders.length = 0; }); return; }
+    const blocks = blockViews();
+    if (demand.trad?.sim === tradWorld.sim && demand.shuttle?.sims.length === blocks.length && demand.shuttle.sims.every((s, i) => s === blocks[i].sim)) return;
+    // Mặt bằng vừa đổi: bắt đầu đếm lại từ đầu cho cả hai kho
+    sims.forEach((s) => { s.orders.length = 0; s.log.length = 0; });
+    Object.assign(demand, { t: 0, next: 0, id: 0, trad: new ForkliftFleet(tradWorld.sim), shuttle: blocks.length ? new ShuttleFleet(blocks.map((v) => v.sim)) : null });
+}
+function stepDemand(dt) {
+    demand.t += dt;
+    while (demand.next <= demand.t) {
+        const type = Math.random() < 0.5 ? 'in' : 'out';
+        demand.id++;
+        for (const f of [demand.trad, demand.shuttle]) if (f) f.push({ id: demand.id, type, t0: f.time });
+        demand.next += -Math.log(1 - Math.random()) * 3600 / demand.rate;
+    }
+}
+function renderDemand() {
+    $('demand-table').hidden = !demand;
+    if (!demand) return;
+    const avg = (log, f) => (log.length ? log.reduce((s, o) => s + f(o), 0) / log.length : null), sec = (v) => (v === null ? '-' : `${fmt(v)} giây`);
+    $('dm-sent').textContent = `Đã phát ${fmt(demand.id)} lệnh cho cả hai kho`;
+    for (const k of ['trad', 'shuttle']) {
+        const f = demand[k];
+        if (!f) continue;
+        const { log } = f;
+        $(`dm-${k}-done`).textContent = fmt(log.length); $(`dm-${k}-wait`).textContent = fmt(f.pending);
+        $(`dm-${k}-w`).textContent = sec(avg(log, (o) => o.start - o.t0)); $(`dm-${k}-c`).textContent = sec(avg(log, (o) => o.done - o.start));
+    }
+}
+$('chk-demand').onchange = (e) => {
+    demand = e.target.checked ? { rate: readNum('inp-demand', 1, 1000, 40) } : null;
+    $('chk-auto').disabled = !!demand;
+    linkDemand(); updateStatus();
+};
+$('inp-demand').addEventListener('change', () => { const rate = readNum('inp-demand', 1, 1000, 40); if (demand) demand.rate = rate; });
 
 // --- Cấu hình kho & kệ ---
 const readNum = (id, lo, hi, def, int) => {
@@ -1412,14 +1452,21 @@ panelHeader.addEventListener('pointermove', (e) => {
 
 // ================================================================ VÒNG LẶP ===
 let last = performance.now(), statusAt = 0, lastLevel = null;
+const labOpen = () => !$('lab').hidden;
 
 function frame(now, forcedDt) {
     const dt = forcedDt ?? Math.min(0.1, (now - last) / 1000);
     last = now;
-    if (mode === 'shuttle' && !drag) blockViews().forEach((v) => v.update(dt * simSpeed, now / 1000));
+    if (!drag && !labOpen()) {
+        const step = dt * simSpeed;
+        if (demand && step > 0) stepDemand(step);
+        // Khi chạy theo nhu cầu thì cả hai kho cùng làm việc, dù chỉ xem một kho
+        if (mode === 'shuttle' || demand) blockViews().forEach((v) => v.update(step, now / 1000));
+        if (mode === 'traditional' || demand) tradWorld.update(step);
+    }
     updateCamera(dt);
     if (follow) {
-        const b = findBot(follow), lv = b ? Math.floor((b.s.y - BASE_Y) / b.view.spec.tierH + 0.02) : null;
+        const b = findBot(follow), lv = b && mode === 'shuttle' ? Math.floor((b.s.y - BASE_Y) / b.view.spec.tierH + 0.02) : null;
         if (lv !== lastLevel) { lastLevel = lv; applyVisibility(); }
     } else lastLevel = null;
     if (now - statusAt > 200) { statusAt = now; updateStatus(); }
@@ -1433,6 +1480,7 @@ function frame(now, forcedDt) {
 for (const el of [viewport, $('app-container'), $('floating-panel')]) el.addEventListener('scroll', () => { el.scrollTop = 0; el.scrollLeft = 0; });
 window.addEventListener('resize', resize);
 state = loadSaved() || defaultLayout();
+initLab({ state: () => state, trad: () => trad, eq, setEquipment: (e) => { Object.assign(eq, e); save(); } });
 resize();
 refresh({ room: true });
 renderResult();

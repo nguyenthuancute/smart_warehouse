@@ -600,3 +600,57 @@ input[type="number"] {
     #floating-panel { top: auto; bottom: 0; left: 0; width: 100%; max-width: none; max-height: 45vh; }
     #axis-container { display: none; }
 }
+
+/* --- THÍ NGHIỆM SO SÁNH --- */
+.check input[type="number"] { width: 62px; padding: 3px 5px; }
+#demand-table { margin: 4px 0 10px; }
+#demand-table caption { padding: 4px 0; font-size: 0.78em; color: #5c6570; text-align: left; }
+#lab {
+    --lab-surface: #ffffff; --c-shuttle: #257de0; --c-trad: #f47230;
+    position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; background: #f4f6f8; color: #191919;
+}
+#lab > header { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px; background: #fff; border-bottom: 1px solid #d9dee3; }
+#lab h2 { margin: 0; font-size: 1.15em; }
+.lab-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 330px minmax(0, 1fr); }
+.lab-form { overflow-y: auto; padding: 14px 16px 30px; background: #fff; border-right: 1px solid #d9dee3; }
+.lab-form fieldset { margin: 0 0 14px; padding: 0; border: 0; }
+.lab-form legend { padding: 0 0 6px; font-weight: 600; font-size: 0.92em; }
+.lab-form label { display: grid; grid-template-columns: 1fr 104px; gap: 10px; align-items: center; margin: 0 0 7px; font-size: 0.82em; color: #191919; }
+#lab-setup { margin: 0 0 14px; }
+.lab-form label:has(select) { grid-template-columns: 1fr 150px; }
+.lab-form small { display: block; margin-top: 1px; color: #666; }
+.lab-form small.guess { color: #9a5200; }
+.lab-form input, .lab-form select { width: 100%; box-sizing: border-box; padding: 5px 7px; border: 1px solid #c3cad1; border-radius: 4px; background: #fff; font: inherit; }
+.lab-main { overflow-y: auto; padding: 16px 22px 40px; }
+.lab-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lab-actions .btn-primary, .lab-actions .btn-secondary { width: auto; }
+.lab-actions .btn-secondary:disabled { opacity: 0.45; cursor: default; }
+.lab-actions progress { width: 160px; }
+.lab-actions .status-msg { margin: 0; }
+#lab-empty { max-width: 60ch; color: #666; }
+#lab-say { margin: 18px 0 4px; font-size: 1.12em; font-weight: 600; max-width: 75ch; }
+#lab .hint { max-width: 95ch; font-size: 0.8em; }
+.lab-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; margin-top: 14px; }
+.lab-charts figure { margin: 0; padding: 12px 14px 8px; background: var(--lab-surface); border-radius: 6px; }
+.lab-charts figcaption { margin-bottom: 6px; font-size: 0.88em; font-weight: 600; }
+.lab-plot { position: relative; }
+.lab-chart { display: block; width: 100%; height: auto; font-family: inherit; }
+.lab-chart .grid { stroke: #e6e9ec; }
+.lab-chart .tick { font-size: 11px; fill: #666; }
+.lab-chart .end-name { font-size: 11.5px; font-weight: 600; fill: #191919; }
+.lab-chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.lab-chart .ideal { stroke: #666; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.lab-chart .lead { stroke-width: 1; opacity: 0.6; }
+.lab-chart .cross { stroke: #9aa5b1; }
+.lab-tip { position: absolute; width: 190px; padding: 7px 9px; border-radius: 5px; background: #191919; color: #fff; font-size: 0.76em; line-height: 1.5; pointer-events: none; }
+.lab-tip div::before, .lab-table .who::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--k); }
+.lab-scroll { overflow-x: auto; margin-top: 10px; }
+.lab-table { width: 100%; border-collapse: collapse; background: #fff; font-size: 0.82em; font-variant-numeric: tabular-nums; }
+.lab-table th, .lab-table td { padding: 7px 10px; border-bottom: 1px solid #e6e9ec; text-align: left; white-space: nowrap; }
+.lab-table th { font-weight: 600; background: #f0f2f4; }
+.lab-table .over { color: #b3261e; font-weight: 600; }
+@media (max-width: 860px) {
+    .lab-body { display: block; overflow-y: auto; }
+    .lab-form, .lab-main { overflow: visible; border: 0; }
+    .lab-charts { grid-template-columns: 1fr; }
+}

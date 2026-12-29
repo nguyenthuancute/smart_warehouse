@@ -428,6 +428,26 @@ export function createForklift() {
     return new THREE.Mesh(merge(p), MAT.solid);
 }
 
+/** Xe nâng tầm cao đang làm việc: thân xe, cột nâng co giãn, càng nâng lên xuống. Hướng tới là trục X. */
+export function createReachTruck() {
+    const g = new THREE.Group(), body = [
+        bx(1.2, 0.6, 0.95, -0.35, 0.55, 0, 0xf39c12), bx(0.45, 0.35, 0.95, -0.75, 1.0, 0, 0xd68910), bx(0.4, 0.12, 0.45, -0.35, 0.92, 0, 0x23292f), bx(0.95, 0.06, 0.95, -0.35, 2.1, 0, 0x23292f),
+        bx(1.0, 0.12, 0.14, 0.6, 0.12, -0.42, 0x59636f), bx(1.0, 0.12, 0.14, 0.6, 0.12, 0.42, 0x59636f)
+    ];
+    for (const s of [-1, 1]) {
+        body.push(bx(0.05, 1.2, 0.05, 0.08, 1.48, s * 0.43, 0x23292f), bx(0.05, 1.05, 0.05, -0.78, 1.58, s * 0.43, 0x23292f));
+        body.push(cyl(0.12, 0.14, 'z', 1.0, 0.12, s * 0.42, 0x14181d), cyl(0.2, 0.18, 'z', -0.7, 0.2, s * 0.42, 0x14181d));
+    }
+    const mast = new THREE.Mesh(merge([-1, 1].map((s) => bx(0.09, 2.3, 0.09, 0.4, 1.15, s * 0.26, 0x39424c))), MAT.solid);
+    const carriage = new THREE.Group();
+    carriage.add(new THREE.Mesh(merge([
+        bx(0.07, 0.5, 0.7, 0.52, 0.3, 0, 0x59636f), bx(1.05, 0.04, 0.1, 1.08, 0.04, -0.22, 0x8a949e), bx(1.05, 0.04, 0.1, 1.08, 0.04, 0.22, 0x8a949e)
+    ]), MAT.solid));
+    g.add(new THREE.Mesh(merge(body), MAT.solid), mast, carriage);
+    g.userData = { carriage, mast };
+    return g;
+}
+
 /** Kệ thường (tùy chỉnh). */
 export function createStaticRackGeometry(l, w, h, tiers) {
     const p = [], th = h / tiers;

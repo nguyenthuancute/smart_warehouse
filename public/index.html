@@ -18,6 +18,7 @@
                     <button class="btn-mode" id="btn-mode-trad">Kho Truyền Thống</button>
                     <button class="btn-mode active" id="btn-mode-shuttle">Kho 4-Way Shuttle</button>
                 </div>
+                <button id="btn-lab" class="btn-mode">Thí nghiệm so sánh</button>
                 <button id="btn-settings" class="btn-mode">Bảng điều khiển</button>
             </div>
         </header>
@@ -117,8 +118,8 @@
                                 <button class="tier-btn" id="btn-zoom-out">− Thu nhỏ</button>
                                 <button class="tier-btn" id="btn-zoom-in">+ Phóng to</button>
                             </div>
-                            <p class="hint">Khi bám shuttle: lăn chuột để zoom, giữ chuột trái để xoay quanh xe.</p>
-                            <label class="check"><input type="checkbox" id="chk-route" checked> Hiện đường đi của shuttle</label>
+                            <p class="hint">Khi bám xe: lăn chuột để zoom, giữ chuột trái để xoay quanh xe.</p>
+                            <label class="check"><input type="checkbox" id="chk-route" checked> Hiện đường đi của xe</label>
                         </div>
                     </div>
 
@@ -136,6 +137,17 @@
                             </div>
                             <p class="status-msg" id="io-status" role="status"></p>
                             <label class="check"><input type="checkbox" id="chk-auto" checked> Tự động nhập/xuất liên tục</label>
+                            <label class="check"><input type="checkbox" id="chk-demand"> Hai kho nhận cùng <input type="number" id="inp-demand" value="40" min="1" max="1000" aria-label="Số lệnh mỗi giờ"> lệnh/giờ</label>
+                            <table class="compare-table" id="demand-table" hidden>
+                                <caption id="dm-sent"></caption>
+                                <thead><tr><th></th><th>Truyền thống</th><th>Shuttle</th></tr></thead>
+                                <tbody>
+                                    <tr><td>Đã xong</td><td id="dm-trad-done">0</td><td id="dm-shuttle-done">0</td></tr>
+                                    <tr><td>Đang chờ</td><td id="dm-trad-wait">0</td><td id="dm-shuttle-wait">0</td></tr>
+                                    <tr><td>Chờ trung bình</td><td id="dm-trad-w">-</td><td id="dm-shuttle-w">-</td></tr>
+                                    <tr><td>Chu kỳ trung bình</td><td id="dm-trad-c">-</td><td id="dm-shuttle-c">-</td></tr>
+                                </tbody>
+                            </table>
                             <div class="form-group">
                                 <label>Tốc độ mô phỏng:</label>
                                 <div class="tier-bar" id="speed-buttons">
@@ -143,6 +155,7 @@
                                     <button class="tier-btn active" data-speed="1">1x</button>
                                     <button class="tier-btn" data-speed="2">2x</button>
                                     <button class="tier-btn" data-speed="4">4x</button>
+                                    <button class="tier-btn" data-speed="10">10x</button>
                                 </div>
                             </div>
                         </div>
@@ -230,6 +243,55 @@
             <div id="axis-container"></div>
         </main>
     </div>
+
+    <section id="lab" hidden role="dialog" aria-modal="true" aria-labelledby="lab-title">
+        <header>
+            <h2 id="lab-title">Thí nghiệm so sánh hai kho</h2>
+            <button id="lab-close" class="btn-mode">Đóng</button>
+        </header>
+        <div class="lab-body">
+            <form class="lab-form" onsubmit="return false">
+                <p id="lab-setup" class="hint"></p>
+                <fieldset>
+                    <legend>Kịch bản</legend>
+                    <label><span>Bình thường (lệnh/giờ)</span><input type="number" id="lab-normal" value="30" min="1"></label>
+                    <label><span>Cao điểm (lệnh/giờ)</span><input type="number" id="lab-peak" value="60" min="1"></label>
+                    <label><span>Bước tăng tải (lệnh/giờ)<small>tăng tới khi cả hai kho quá tải</small></span><input type="number" id="lab-step" value="20" min="1"></label>
+                    <label><span>Thời gian đo (giờ kho)<small>chưa kể 0,5 giờ khởi động bỏ qua</small></span><input type="number" id="lab-hours" value="4" min="0.5" max="24" step="0.5"></label>
+                    <label><span>Số lần lặp mỗi mức</span><input type="number" id="lab-reps" value="5" min="1" max="20"></label>
+                    <label><span>Tồn kho ban đầu</span><select id="lab-stock"><option value="same">Cùng số pallet</option><option value="ratio">Cùng tỷ lệ lấp đầy</option></select></label>
+                    <label><span>Tỷ lệ lấp đầy (%)<small>khi cùng số pallet: tính theo kho nhỏ hơn</small></span><input type="number" id="lab-fill" value="70" min="5" max="95"></label>
+                </fieldset>
+                <div id="lab-eq"></div>
+                <button class="chip-btn" id="lab-eq-reset" type="button">Đặt lại thông số thiết bị</button>
+            </form>
+            <div class="lab-main">
+                <div class="lab-actions">
+                    <button class="btn-primary" id="lab-run">Chạy thí nghiệm</button>
+                    <button class="btn-secondary" id="lab-xlsx" disabled>Xuất Excel</button>
+                    <progress id="lab-bar" max="1" value="0" hidden></progress>
+                    <p id="lab-note" class="status-msg" role="status"></p>
+                </div>
+                <p id="lab-empty">Bấm Chạy thí nghiệm. Hai kho sẽ nhận cùng một danh sách lệnh, tăng dần tới khi quá tải. Mỗi mức chạy nhiều lần rồi lấy trung bình.</p>
+                <div id="lab-out" hidden>
+                    <p id="lab-say"></p>
+                    <p id="lab-per" class="hint"></p>
+                    <div class="lab-charts">
+                        <figure><figcaption>Thông lượng theo nhu cầu (pallet/giờ)</figcaption><div id="lab-thr" class="lab-plot"></div></figure>
+                        <figure><figcaption>Thời gian chờ trung bình (phút)</figcaption><div id="lab-wait" class="lab-plot"></div></figure>
+                    </div>
+                    <p class="hint">Điểm rỗng là mức kho đã quá tải: làm được dưới 95% nhu cầu và hàng chờ tiếp tục tăng.</p>
+                    <div class="lab-scroll">
+                        <table class="lab-table">
+                            <thead><tr><th>Nhu cầu</th><th>Kho</th><th>Thông lượng</th><th>Chu kỳ</th><th>Chờ</th><th>95% xong trong</th><th>Dùng xe</th><th>Dùng thang</th><th>Kết quả</th></tr></thead>
+                            <tbody id="lab-rows"></tbody>
+                        </table>
+                    </div>
+                    <p class="hint">± là khoảng tin cậy 95%. Chu kỳ tính từ lúc xe nhận lệnh tới khi pallet vào kệ (nhập) hoặc ra tới cửa (xuất). Mô hình chưa tính xe nâng nhường nhau, sạc pin, hỏng hóc và giờ nghỉ.</p>
+                </div>
+            </div>
+        </div>
+    </section>
 
     <script src="/socket.io/socket.io.js"></script>
     <script type="module" src="client.js"></script>

@@ -10,22 +10,28 @@
 //  - Đổi tầng phải đi qua thang nâng.
 // ============================================================================
 
+import { defaultEquipment } from './equipment.js';
+
 export const BASE_Y = 0.15;     // cao độ mặt ray tầng 1
 export const SUPPORT_Y = 0.24;  // pallet nằm cao hơn mặt ray để xe chui lọt bên dưới
 export const LIFT_UP = 0.05;    // hành trình nâng của bàn nâng trên xe
 export const CONV_TOP = 0.55;   // cao độ mặt băng tải
 
-const ACC = 0.9, V_EMPTY = 1.6, V_LOAD = 1.2, V_LIFT = 0.9, V_CONV = 0.9;
 export const VARIANTS = 3;
 
-const shuffle = (a) => {
-    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+const shuffle = (a, rnd) => {
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
     return a;
 };
 
 export class BlockSim {
-    constructor(spec, access, { maxTier = Infinity, auto = true, slots = null } = {}) {
+    constructor(spec, access, { maxTier = Infinity, auto = true, slots = null, eq = defaultEquipment(), rnd = Math.random, stock = null } = {}) {
         this.spec = spec;
+        this.eq = eq;             // thông số thiết bị (xem equipment.js)
+        this.rnd = rnd;
+        this.stock = stock;       // số pallet ban đầu chính xác, dùng cho thí nghiệm
+        this.orders = [];         // lệnh theo kịch bản: { id, type, t0 }
+        this.log = [];            // lệnh đã hoàn thành kèm mốc thời gian
         const { side, liftRows, paths } = access;
         this.side = side;
         this.paths = paths;       // tuyến băng tải: các điểm [x, z] từ tâm thang nâng ra tới cửa
@@ -38,7 +44,7 @@ export class BlockSim {
         this.D = spec.rows * spec.pitchZ;
         this.midCol = side < 0 ? -1 : spec.cols;   // đường trung chuyển nối các đường chính với thang nâng
         this.liftCol = this.midCol + side;
-        const mk = (name, row) => ({ name, row, y: CONV_TOP - SUPPORT_Y, owner: null, load: null, rider: null });
+        const mk = (name, row) => ({ name, row, y: CONV_TOP - SUPPORT_Y, owner: null, load: null, rider: null, busy: 0 });
         this.lifts = { in: mk('in', liftRows[0]), out: mk('out', liftRows[1]) };
         this.baseLiftY = CONV_TOP - SUPPORT_Y;
         this.queue = [];
@@ -56,7 +62,7 @@ export class BlockSim {
         for (let i = 0; i < spec.shuttles; i++) {
             const s = {
                 idx: i, tier: 1, c: 0, r: 0, x: 0, y: 0, z: 0, axis: 'x', v: 0, roll: 0, plate: 0,
-                load: null, proc: null, task: null, route: [], state: 'Chờ lệnh', mode: 'idle', idleSince: i * 0.01
+                load: null, proc: null, task: null, route: [], state: 'Chờ lệnh', mode: 'idle', idleSince: i * 0.01, busy: 0, waiting: 0, retryAt: 0
             };
             this.shuttles.push(s);
             this.reseat(s);
@@ -99,9 +105,10 @@ export class BlockSim {
         for (let t = 1; t <= tiers; t++) {
             this.slots[t] = [];
             for (let c = 0; c < cols; c++) {
-                this.slots[t][c] = Array.from({ length: rows }, () => ({ full: false, res: false, v: Math.floor(Math.random() * VARIANTS) }));
+                this.slots[t][c] = Array.from({ length: rows }, () => ({ full: false, res: false, v: Math.floor(this.rnd() * VARIANTS) }));
             }
         }
+        if (this.stock !== null) { this.fillExact(this.stock); return; }
         const sameShape = prev && prev.length === tiers + 1 && prev[1]?.length === cols && prev[1][0]?.length === rows;
         for (let t = 1; t <= tiers; t++) {
             for (let c = 0; c < cols; c++) {
@@ -110,11 +117,23 @@ export class BlockSim {
                     if (sameShape) cells.forEach((r) => { this.slots[t][c][r].full = prev[t][c][r].full; this.slots[t][c][r].v = prev[t][c][r].v; });
                     else {
                         const want = cells.length * fill;
-                        const n = Math.min(cells.length, Math.floor(want) + (Math.random() < want % 1 ? 1 : 0));
+                        const n = Math.min(cells.length, Math.floor(want) + (this.rnd() < want % 1 ? 1 : 0));
                         cells.slice(0, n).forEach((r) => { this.slots[t][c][r].full = true; });
                     }
                 }
             }
+        }
+    }
+
+    /** Xếp đúng n pallet vào các làn chọn ngẫu nhiên, từ trong ra ngoài. */
+    fillExact(n) {
+        const lanes = [];
+        for (let t = 1; t <= this.spec.tiers; t++) for (let c = 0; c < this.spec.cols; c++) for (const b of this.bands) if (b.length) lanes.push({ t, c, left: [...b] });
+        while (n > 0 && lanes.length) {
+            const i = Math.floor(this.rnd() * lanes.length), l = lanes[i];
+            this.slots[l.t][l.c][l.left.pop()].full = true;
+            n--;
+            if (!l.left.length) { lanes[i] = lanes[lanes.length - 1]; lanes.pop(); }
         }
     }
 
@@ -152,6 +171,7 @@ export class BlockSim {
         return this.shuttles.some((o) => {
             if (o === self) return false;
             if (o.tier === t && o.c === c && this.bandOf[o.r] === band) return true;
+            if (o.spot && o.tier === t && o.spot.c === c && this.bandOf[o.spot.r] === band) return true; // đang trên đường vào làn đỗ này
             return !!o.task && o.task.t === t && o.task.c === c && this.bandOf[o.task.r] === band;
         });
     }
@@ -159,7 +179,7 @@ export class BlockSim {
     findTarget(type, t, self) {
         const lanes = [];
         for (let c = 0; c < this.spec.cols; c++) this.bands.forEach((_, b) => lanes.push([c, b]));
-        for (const [c, l] of shuffle(lanes)) {
+        for (const [c, l] of shuffle(lanes, this.rnd)) {
             if (this.laneBusy(t, c, l, self)) continue;
             const r = type === 'in' ? this.inTarget(t, c, l) : this.outTarget(t, c, l);
             if (r !== null) return { type, t, c, r };
@@ -171,8 +191,13 @@ export class BlockSim {
         const free = (t) => this.token[t] === null || this.token[t] === s;
         if (!free(s.tier)) return null;
         let types = [];
-        const manual = this.queue.length > 0;
-        if (manual) types = [...new Set(this.queue)];
+        const scripted = this.orders.length > 0, manual = !scripted && this.queue.length > 0;
+        if (scripted) { // theo thứ tự đến; nếu thang của lệnh đầu đang bận thì làm trước loại lệnh còn lại
+            types = [this.orders[0].type];
+            const other = types[0] === 'in' ? 'out' : 'in';
+            if (this.orders.some((o) => o.type === other)) types.push(other);
+            types.sort((a, b) => (this.lifts[a].owner ? 1 : 0) - (this.lifts[b].owner ? 1 : 0));
+        } else if (manual) types = [...new Set(this.queue)];
         else if (this.auto) {
             const ratio = this.stored(this.maxTier) / (this.spec.cols * this.storeRows * this.maxTier);
             const goal = this.spec.fill;
@@ -183,13 +208,14 @@ export class BlockSim {
         }
         if (!types.length) return null;
         // Ưu tiên ở lại tầng hiện tại; thỉnh thoảng đổi tầng, ưu tiên tầng chưa có xe
-        const others = shuffle(Array.from({ length: this.maxTier }, (_, i) => i + 1).filter((t) => t !== s.tier && free(t)));
+        const others = shuffle(Array.from({ length: this.maxTier }, (_, i) => i + 1).filter((t) => t !== s.tier && free(t)), this.rnd);
         others.sort((a, b) => this.shuttles.filter((o) => o.tier === a).length - this.shuttles.filter((o) => o.tier === b).length);
-        const tiers = s.tier > this.maxTier ? others : Math.random() < 0.7 ? [s.tier, ...others] : [...others, s.tier];
+        const tiers = s.tier > this.maxTier ? others : this.rnd() < 0.7 ? [s.tier, ...others] : [...others, s.tier];
         for (const type of types) {
             for (const t of tiers) {
                 const task = this.findTarget(type, t, s);
                 if (!task) continue;
+                if (scripted) task.order = this.orders.splice(this.orders.findIndex((o) => o.type === type), 1)[0];
                 if (manual) this.queue.splice(this.queue.indexOf(type), 1);
                 this.lastType = type;
                 return task;
@@ -215,6 +241,7 @@ export class BlockSim {
         this.token[task.t] = s;
         this.slot(task.t, task.c, task.r).res = true;
         s.task = task;
+        if (task.order) task.order.start = this.time;
         if (task.type === 'in') this.spawnInbound();
     }
 
@@ -234,17 +261,20 @@ export class BlockSim {
         }
         const idle = this.shuttles.filter((s) => !s.proc).sort((a, b) => a.idleSince - b.idleSince);
         for (const s of idle) {
-            const task = this.pickTask(s);
+            const task = this.time >= s.retryAt ? this.pickTask(s) : null;
+            if (!task && this.time >= s.retryAt) s.retryAt = this.time + 0.3;
             if (task) { this.begin(s, task); s.proc = this.life(s); } else { s.state = 'Chờ lệnh'; s.mode = 'idle'; }
         }
+        for (const L of [this.lifts.in, this.lifts.out]) if (L.owner !== null) L.busy += dt;
         for (const s of this.shuttles) {
+            if (s.proc && s.task && !s.task.done) { s.busy += dt; if (s.mode === 'wait') s.waiting += dt; }
             if (s.load) { s.load.x = s.x; s.load.z = s.z; s.load.y = s.y + SUPPORT_Y + LIFT_UP * s.plate; s.load.tier = s.tier; }
         }
     }
 
     // ---------------------------------------------------------- băng tải ---
     spawnInbound() {
-        const p = { v: Math.floor(Math.random() * VARIANTS), line: 'in', d: Math.max(this.edge, this.pathLen.in - 0.5), y: CONV_TOP, tier: 1 };
+        const p = { v: Math.floor(this.rnd() * VARIANTS), line: 'in', d: Math.max(this.edge, this.pathLen.in - 0.5), y: CONV_TOP, tier: 1 };
         this.convIn.push(p);
         this.pallets.add(p);
         this.slide(p, p.d);
@@ -260,7 +290,7 @@ export class BlockSim {
     }
     /** Di chuyển pallet dọc tuyến băng tải tới vị trí cách thang nâng `goal` mét. */
     slide(p, goal) {
-        const rem = goal - p.d, st = V_CONV * this.dt;
+        const rem = goal - p.d, st = this.eq.conv * this.dt;
         p.d = Math.abs(rem) <= st ? goal : p.d + Math.sign(rem) * st;
         [p.x, p.z] = this.pathAt(p.line, p.d);
         return p.d === goal;
@@ -303,17 +333,17 @@ export class BlockSim {
             const axis = p.c !== s.c ? 'x' : 'z';
             if (axis !== s.axis) {           // dừng hẳn, đổi bộ bánh rồi mới rẽ
                 s.mode = 'turn'; s.state = 'Đổi hướng 90°';
-                yield* this.wait(0.45);
+                yield* this.wait(this.eq.shTurn);
                 s.axis = axis;
             }
             s.state = label; s.mode = s.load ? 'loaded' : 'move';
             const goal = axis === 'x' ? this.X(p.c) : this.Z(p.r);
-            const vmax = s.load ? V_LOAD : V_EMPTY;
+            const vmax = s.load ? this.eq.shLoad : this.eq.shEmpty, acc = s.load ? this.eq.shAccL : this.eq.shAccE;
             s.v = 0;
             for (;;) {
                 const rem = goal - s[axis];
                 const dist = Math.abs(rem);
-                s.v = Math.min(s.v + ACC * this.dt, vmax, Math.sqrt(2 * ACC * dist) + 0.03);
+                s.v = Math.min(s.v + acc * this.dt, vmax, Math.sqrt(2 * acc * dist) + 0.005);
                 const st = Math.min(dist, s.v * this.dt);
                 s[axis] += Math.sign(rem) * st;
                 s.roll += Math.sign(rem) * st;
@@ -328,7 +358,7 @@ export class BlockSim {
     *plate(s, up) {
         s.mode = 'lift'; s.state = up ? 'Nâng pallet' : 'Hạ pallet';
         while (up ? s.plate < 1 : s.plate > 0) {
-            s.plate = Math.max(0, Math.min(1, s.plate + (up ? 1 : -1) * this.dt / 0.7));
+            s.plate = Math.max(0, Math.min(1, s.plate + (up ? 1 : -1) * this.dt / this.eq.shJack));
             yield;
         }
     }
@@ -336,13 +366,15 @@ export class BlockSim {
     *acquire(L, who) { while (L.owner !== null && L.owner !== who) yield; L.owner = who; }
 
     *moveLift(L, y) {
+        if (L.y === y) return;
         while (L.y !== y) {
-            const rem = y - L.y, st = V_LIFT * this.dt;
+            const rem = y - L.y, st = (L.load || L.rider ? this.eq.hoLoad : this.eq.hoEmpty) * this.dt;
             L.y = Math.abs(rem) <= st ? y : L.y + Math.sign(rem) * st;
             if (L.load) L.load.y = L.y + SUPPORT_Y;
             if (L.rider) L.rider.y = L.y;
             if (L.y !== y) yield;
         }
+        yield* this.wait(this.eq.hoSettle); // dừng chính xác ở cao độ ray
     }
 
     /** Xe đi thang nâng sang tầng khác. */
@@ -389,6 +421,7 @@ export class BlockSim {
         slot.full = true; slot.res = false; slot.v = P.v;
         s.load = null; this.pallets.delete(P);
         k.done = true; this.counts.in++;
+        this.finish(k.order);
         this.touch(k.t);
     }
 
@@ -413,19 +446,24 @@ export class BlockSim {
         s.load = null; L.load = P; k.done = true;
         yield* this.travel(s, this.midCol, L.row, 'Rời thang nâng');
         L.owner = 'job';
-        this.jobs.push(this.shipOut(L, P));
+        this.jobs.push(this.shipOut(L, P, k.order));
     }
 
-    *shipOut(L, P) {
+    *shipOut(L, P, order) {
         yield* this.moveLift(L, this.baseLiftY);
         L.load = null; P.tier = 1;
         while (!this.slide(P, Math.min(this.edge, this.pathLen.out))) yield;
         L.owner = null;
         while (!this.slide(P, Math.max(this.edge, this.pathLen.out - 0.5))) yield;
         this.counts.out++;
+        this.finish(order);
         yield* this.wait(1.2);
         this.pallets.delete(P);
     }
+
+    finish(order) { if (order) { order.done = this.time; this.log.push(order); } }
+    get pendingOrders() { return this.orders.length; }
+    get isIdle() { return !this.orders.length && !this.queue.length && !this.jobs.length && this.shuttles.every((s) => !s.proc); }
 
     /** Vòng đời của xe: làm việc -> nhận việc kế tiếp hoặc vào làn đỗ, trả khóa tầng. */
     *life(s) {
@@ -443,7 +481,9 @@ export class BlockSim {
 
     *park(s) {
         const spot = this.parkingLane(s.tier, s, s.c);
+        s.spot = spot;
         if (spot) yield* this.travel(s, spot.c, spot.r, 'Vào làn đỗ');
+        s.spot = null;
     }
 
     parkingLane(t, s, nearCol) {
@@ -466,6 +506,7 @@ export class BlockSim {
     /** Hủy việc đang làm và trả mọi tài nguyên về trạng thái hợp lệ. */
     abort(s) {
         const k = s.task;
+        if (k?.order && !k.done) { delete k.order.start; this.orders.unshift(k.order); }
         for (const L of Object.values(this.lifts)) {
             if (L.rider === s) L.rider = null;
             if (L.owner === s) { L.owner = null; L.load = null; }
@@ -477,7 +518,7 @@ export class BlockSim {
             else if (k.picked) { this.pallets.delete(k.pallet); slot.full = true; this.touch(k.t); }
         }
         this.release(s);
-        Object.assign(s, { proc: null, task: null, load: null, plate: 0, v: 0, route: [], state: 'Chờ lệnh', mode: 'idle' });
+        Object.assign(s, { proc: null, task: null, spot: null, load: null, plate: 0, v: 0, route: [], state: 'Chờ lệnh', mode: 'idle' });
     }
 
     /** Đặt xe vào một làn trống trong các tầng đang hoạt động. */
