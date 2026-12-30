@@ -94,6 +94,7 @@
                                     <button class="chip-btn" id="btn-see-old">Xem kho cũ</button>
                                     <button class="chip-btn" id="btn-see-new">Xem kho mới</button>
                                 </div>
+                                <button class="btn-primary" id="btn-cost">Chi phí chuyển đổi</button>
                             </div>
                             <button class="btn-primary" id="btn-optimize">Tối ưu kho hiện tại cho shuttle</button>
                             <div class="chip-grid">
@@ -292,6 +293,34 @@
             </div>
         </div>
     </section>
+
+    <dialog id="cost" aria-labelledby="cost-title">
+        <header>
+            <h2 id="cost-title">Chi phí chuyển đổi sang kho shuttle</h2>
+            <button id="cost-close" class="btn-mode">Đóng</button>
+        </header>
+        <div class="cost-body">
+            <dl class="cost-sum">
+                <div><dt>Tổng tiền cần chi</dt><dd id="cost-pay"></dd></div>
+                <div><dt>Bán thiết bị cũ thu về</dt><dd id="cost-back"></dd></div>
+                <div><dt>Còn phải bỏ ra</dt><dd id="cost-net"></dd></div>
+            </dl>
+            <p><b id="cost-range"></b> <span id="cost-per"></span></p>
+            <p id="cost-warn" class="status-msg warn"></p>
+            <div class="lab-scroll">
+                <table class="lab-table">
+                    <thead><tr><th>Khoản sẽ động vào</th><th>Số lượng</th><th class="num">Đơn giá (sửa được)</th><th class="num">Thành tiền (triệu đồng)</th><th>Nguồn giá</th></tr></thead>
+                    <tbody id="cost-rows"></tbody>
+                </table>
+            </div>
+            <p id="cost-keep" class="hint"></p>
+            <p id="cost-missing" class="hint"></p>
+        </div>
+        <footer>
+            <button class="btn-primary" id="cost-xlsx">Tải bảng chi phí Excel</button>
+            <button class="btn-secondary" id="cost-reset">Đặt lại đơn giá ban đầu</button>
+        </footer>
+    </dialog>
 
     <script src="/socket.io/socket.io.js"></script>
     <script type="module" src="client.js"></script>

@@ -654,3 +654,32 @@ input[type="number"] {
     .lab-form, .lab-main { overflow: visible; border: 0; }
     .lab-charts { grid-template-columns: 1fr; }
 }
+
+/* --- CHI PHÍ CHUYỂN ĐỔI --- */
+#btn-cost { width: 100%; margin-top: 6px; }
+#cost {
+    width: min(1040px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 0; border-radius: 8px;
+    background: #f4f6f8; color: #191919; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+#cost[open] { display: flex; flex-direction: column; }
+#cost::backdrop { background: rgba(10, 12, 24, 0.6); }
+#cost > header, #cost > footer { display: flex; align-items: center; gap: 10px; padding: 10px 20px; background: #fff; }
+#cost > header { justify-content: space-between; border-bottom: 1px solid #d9dee3; }
+#cost > footer { flex-wrap: wrap; border-top: 1px solid #d9dee3; }
+#cost > footer button { width: auto; }
+#cost h2 { margin: 0; font-size: 1.15em; }
+.cost-body { overflow-y: auto; padding: 16px 20px; font-size: 0.9em; }
+.cost-body p { margin: 8px 0; }
+.cost-sum { display: flex; flex-wrap: wrap; gap: 12px 40px; margin: 0 0 12px; }
+.cost-sum dt { color: #5c6570; }
+.cost-sum dd { margin: 2px 0 0; font-size: 1.4em; font-weight: 600; font-variant-numeric: tabular-nums; }
+#cost .lab-table { font-size: 0.94em; }
+#cost .lab-table td { vertical-align: top; }
+#cost .lab-table td:first-child { white-space: normal; min-width: 220px; }
+#cost .lab-table .num { text-align: right; }
+#cost .lab-table small { display: block; margin-top: 2px; color: #5c6570; }
+#cost .lab-table td.num small { display: inline-block; width: 118px; margin: 0 0 0 6px; text-align: left; }
+#cost .lab-table .group th, #cost .lab-table .group td { background: #e6ebf0; font-weight: 600; }
+#cost .lab-table input { width: 84px; box-sizing: border-box; padding: 4px 6px; border: 1px solid #c3cad1; border-radius: 4px; font: inherit; text-align: right; }
+#cost .guess { color: #9a5200; }
+@media (max-width: 620px) { #cost { width: 100vw; max-width: 100vw; max-height: 100vh; border-radius: 0; } }

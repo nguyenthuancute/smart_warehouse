@@ -11,6 +11,7 @@ import { ForkliftSim, tradModel, prepareTrad, FORK } from './forklift.js';
 import { ShuttleFleet, ForkliftFleet } from './experiment.js';
 import { defaultEquipment, readEquipment } from './equipment.js';
 import { initLab } from './lab.js';
+import { initCost, readPrices } from './cost.js';
 import { BlockSim, BASE_Y, SUPPORT_Y, CONV_TOP, VARIANTS } from './simulation.js';
 import {
     createShuttle, poseShuttle, shuttleColor, cssColor, createTierGeometry, createSelectiveTierGeometry,
@@ -73,6 +74,7 @@ let selectedId = null;                // kệ đang chọn
 let underlay = null;                  // ảnh bản vẽ trải dưới sàn
 let follow = null;                    // số thứ tự shuttle đang bám (từ 1)
 const eq = defaultEquipment();        // thông số thiết bị, dùng chung cho 3D và thí nghiệm
+const prices = {};                    // đơn giá người dùng nhập ở bảng chi phí chuyển đổi
 
 const views = new Map();              // id -> BlockView | StaticView
 let tradWorld = null;                 // kho truyền thống có xe nâng chạy
@@ -85,7 +87,7 @@ function rackName(r) {
 }
 
 function save() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify({ layout: JSON.parse(serializeLayout(state)), trad, eq })); } catch { /* trình duyệt chặn lưu trữ */ }
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ layout: JSON.parse(serializeLayout(state)), trad, eq, prices })); } catch { /* trình duyệt chặn lưu trữ */ }
 }
 function loadSaved() {
     try {
@@ -93,6 +95,7 @@ function loadSaved() {
         if (!d) return null;
         if (d.trad) trad = { aisle: clamp(+d.trad.aisle || 3, 1.5, 6), tiers: clamp(Math.round(d.trad.tiers) || 4, 1, 12) };
         Object.assign(eq, readEquipment(d.eq));
+        Object.assign(prices, readPrices(d.prices));
         return normalizeLayout(d.layout);
     } catch { return null; }
 }
@@ -1481,6 +1484,7 @@ for (const el of [viewport, $('app-container'), $('floating-panel')]) el.addEven
 window.addEventListener('resize', resize);
 state = loadSaved() || defaultLayout();
 initLab({ state: () => state, trad: () => trad, eq, setEquipment: (e) => { Object.assign(eq, e); save(); } });
+initCost({ state: () => state, trad: () => trad, eq, prices, savePrices: save });
 resize();
 refresh({ room: true });
 renderResult();
