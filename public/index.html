@@ -24,6 +24,32 @@
         </header>
 
         <main id="viewport">
+            <aside id="shuttle-info" aria-labelledby="si-name" hidden>
+                <header>
+                    <i id="si-dot"></i>
+                    <h3 id="si-name"></h3>
+                    <button id="si-close" class="chip-btn">Thôi bám xe</button>
+                </header>
+                <dl>
+                    <div><dt>Trạng thái</dt><dd id="si-state"></dd></div>
+                    <div><dt>Tốc độ</dt><dd id="si-speed"></dd></div>
+                    <div><dt>Vị trí</dt><dd id="si-place"></dd></div>
+                    <div><dt>Chở hàng</dt><dd id="si-load"></dd></div>
+                    <div><dt>Pin (ước tính)</dt><dd id="si-pin"></dd></div>
+                </dl>
+                <progress id="si-bar" max="100" value="100" aria-label="Mức pin ước tính"></progress>
+                <p id="si-left" class="hint"></p>
+                <dl>
+                    <div><dt>Pallet đã làm xong</dt><dd id="si-trips"></dd></div>
+                    <div><dt>Quãng đường</dt><dd id="si-dist"></dd></div>
+                    <div><dt>Thời gian bận</dt><dd id="si-busy"></dd></div>
+                </dl>
+                <details id="si-more" open>
+                    <summary>Catalogue</summary>
+                    <dl id="si-spec"></dl>
+                    <p class="hint">Nguồn: <a id="si-source" target="_blank" rel="noopener"></a>. Pin tính theo giờ chạy trong mô phỏng, chưa tính lúc xe dừng để sạc.</p>
+                </details>
+            </aside>
             <div id="floating-panel" style="display: flex;">
                 <div class="panel-header">
                     <h3>So sánh & Điều khiển 3D</h3>

@@ -683,3 +683,24 @@ input[type="number"] {
 #cost .lab-table input { width: 84px; box-sizing: border-box; padding: 4px 6px; border: 1px solid #c3cad1; border-radius: 4px; font: inherit; text-align: right; }
 #cost .guess { color: #9a5200; }
 @media (max-width: 620px) { #cost { width: 100vw; max-width: 100vw; max-height: 100vh; border-radius: 0; } }
+
+/* --- THẺ THÔNG TIN SHUTTLE --- */
+#shuttle-info {
+    position: absolute; top: 20px; right: 20px; z-index: 40; width: 300px; box-sizing: border-box; max-height: calc(100% - 40px); overflow-y: auto;
+    padding: 12px 14px; border-radius: 8px; background: var(--bg-med); box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1); font-size: 0.82em;
+}
+#shuttle-info[hidden] { display: none; }
+#shuttle-info header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+#shuttle-info header i { width: 12px; height: 12px; border-radius: 50%; }
+#shuttle-info h3 { flex: 1; margin: 0; font-size: 1.15em; }
+#shuttle-info header .chip-btn { flex: none; width: auto; }
+#shuttle-info dl { margin: 0; }
+#shuttle-info dl div { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--bg-light); }
+#shuttle-info dt { flex: none; color: #5c6570; }
+#shuttle-info dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+#shuttle-info progress { display: block; width: 100%; height: 8px; margin-top: 6px; accent-color: #1a7f37; }
+#shuttle-info progress.low { accent-color: #c2410c; }
+#shuttle-info .hint { margin: 4px 0 6px; }
+#shuttle-info summary { padding: 8px 0 4px; font-weight: 600; cursor: pointer; }
+@media (max-width: 900px) { #shuttle-info { width: 260px; top: 10px; right: 10px; } }
+@media (max-width: 720px) { #shuttle-info { top: 8px; left: 8px; right: 8px; width: auto; max-height: 25%; } }

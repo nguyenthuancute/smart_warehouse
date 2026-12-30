@@ -62,7 +62,8 @@ export class BlockSim {
         for (let i = 0; i < spec.shuttles; i++) {
             const s = {
                 idx: i, tier: 1, c: 0, r: 0, x: 0, y: 0, z: 0, axis: 'x', v: 0, roll: 0, plate: 0,
-                load: null, proc: null, task: null, route: [], state: 'Chờ lệnh', mode: 'idle', idleSince: i * 0.01, busy: 0, waiting: 0, retryAt: 0
+                load: null, proc: null, task: null, route: [], state: 'Chờ lệnh', mode: 'idle', idleSince: i * 0.01, busy: 0, waiting: 0, retryAt: 0,
+                run: 0, dist: 0, trips: 0 // giây chạy (để ước tính pin), mét đã đi, số pallet đã làm xong
             };
             this.shuttles.push(s);
             this.reseat(s);
@@ -267,6 +268,7 @@ export class BlockSim {
         }
         for (const L of [this.lifts.in, this.lifts.out]) if (L.owner !== null) L.busy += dt;
         for (const s of this.shuttles) {
+            if (s.proc) s.run += dt;
             if (s.proc && s.task && !s.task.done) { s.busy += dt; if (s.mode === 'wait') s.waiting += dt; }
             if (s.load) { s.load.x = s.x; s.load.z = s.z; s.load.y = s.y + SUPPORT_Y + LIFT_UP * s.plate; s.load.tier = s.tier; }
         }
@@ -347,6 +349,7 @@ export class BlockSim {
                 const st = Math.min(dist, s.v * this.dt);
                 s[axis] += Math.sign(rem) * st;
                 s.roll += Math.sign(rem) * st;
+                s.dist += st;
                 if (dist - st < 1e-4) { s[axis] = goal; break; }
                 yield;
             }
@@ -420,7 +423,7 @@ export class BlockSim {
         const slot = this.slot(k.t, k.c, k.r);
         slot.full = true; slot.res = false; slot.v = P.v;
         s.load = null; this.pallets.delete(P);
-        k.done = true; this.counts.in++;
+        k.done = true; s.trips++; this.counts.in++;
         this.finish(k.order);
         this.touch(k.t);
     }
@@ -443,7 +446,7 @@ export class BlockSim {
         yield* this.moveLift(L, this.tierY(k.t));
         yield* this.travel(s, this.liftCol, L.row, 'Đưa hàng vào thang');
         yield* this.plate(s, false);
-        s.load = null; L.load = P; k.done = true;
+        s.load = null; L.load = P; k.done = true; s.trips++;
         yield* this.travel(s, this.midCol, L.row, 'Rời thang nâng');
         L.owner = 'job';
         this.jobs.push(this.shipOut(L, P, k.order));

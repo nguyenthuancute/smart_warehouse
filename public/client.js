@@ -12,6 +12,7 @@ import { ShuttleFleet, ForkliftFleet } from './experiment.js';
 import { defaultEquipment, readEquipment } from './equipment.js';
 import { initLab } from './lab.js';
 import { initCost, readPrices } from './cost.js';
+import { initShuttleInfo } from './shuttle-info.js';
 import { BlockSim, BASE_Y, SUPPORT_Y, CONV_TOP, VARIANTS } from './simulation.js';
 import {
     createShuttle, poseShuttle, shuttleColor, cssColor, createTierGeometry, createSelectiveTierGeometry,
@@ -572,6 +573,14 @@ function startFollow(no) {
     };
     applyVisibility();
     markCamera();
+    renderInfo();
+    aimView();
+}
+
+/** Thẻ thông tin của shuttle đang bám. */
+function renderInfo() {
+    const b = mode === 'shuttle' && follow ? findBot(follow) : null;
+    if (b) shuttleInfo.show({ s: b.s, no: b.no, color: cssColor(b.color), sim: b.view.sim }, eq); else shuttleInfo.hide();
 }
 
 function stopFollow() {
@@ -582,6 +591,8 @@ function stopFollow() {
     controls.enablePan = true;
     applyVisibility();
     markCamera();
+    renderInfo();
+    aimView();
 }
 
 function setCamera(kind) {
@@ -632,19 +643,24 @@ canvas.addEventListener('wheel', () => { if (fly && follow && fly.t > 0.5) fly =
 
 /** Phần màn hình bị bảng điều khiển che, để căn hình vào vùng còn trống. */
 function panelInset() {
-    if (floatingPanel.style.display === 'none') return { x: 0, y: 0 };
-    if (viewport.clientWidth <= 720) return { x: 0, y: floatingPanel.offsetHeight / 2 };
-    const right = floatingPanel.offsetLeft + floatingPanel.offsetWidth;
-    return { x: viewport.clientWidth > 900 && floatingPanel.offsetLeft < 80 ? right / 2 : 0, y: 0 };
+    const open = floatingPanel.style.display !== 'none', card = $('shuttle-info'), wide = viewport.clientWidth > 900;
+    if (viewport.clientWidth <= 720) return { x: 0, y: ((open ? floatingPanel.offsetHeight : 0) - (card.hidden ? 0 : card.offsetHeight + 8)) / 2 };
+    const left = wide && open && floatingPanel.offsetLeft < 80 ? floatingPanel.offsetLeft + floatingPanel.offsetWidth : 0;
+    return { x: (left - (wide && !card.hidden ? card.offsetWidth + 20 : 0)) / 2, y: 0 };
 }
 
 function resize() {
     const w = viewport.clientWidth, h = viewport.clientHeight;
     if (!w || !h) return;
-    const inset = panelInset();
     camera.aspect = w / h;
-    camera.setViewOffset(w, h, -inset.x, inset.y, w, h);
+    aimView();
     renderer.setSize(w, h);
+}
+
+/** Căn hình 3D vào giữa vùng không bị bảng và thẻ thông tin che. */
+function aimView() {
+    const w = viewport.clientWidth, h = viewport.clientHeight, inset = panelInset();
+    if (w && h) camera.setViewOffset(w, h, -inset.x, inset.y, w, h);
 }
 
 // ========================================================= KÉO KỆ TRÊN SÀN ===
@@ -918,6 +934,7 @@ function updateStatus() {
         row._st.textContent = b.s.state;
         row._lvl.textContent = mode === 'shuttle' ? `Tầng ${b.s.tier}${b.s.load ? ' · có hàng' : ''}` : b.s.load ? 'có hàng' : '';
     });
+    renderInfo();
     renderDemand();
     $('st-fill').textContent = cap ? `${fmt(stored / cap * 100)}%` : '-';
     $('st-fill').title = `${fmt(stored)} / ${fmt(cap)} pallet`;
@@ -1484,6 +1501,7 @@ for (const el of [viewport, $('app-container'), $('floating-panel')]) el.addEven
 window.addEventListener('resize', resize);
 state = loadSaved() || defaultLayout();
 initLab({ state: () => state, trad: () => trad, eq, setEquipment: (e) => { Object.assign(eq, e); save(); } });
+const shuttleInfo = initShuttleInfo({ stop: () => setCamera('overview') });
 initCost({ state: () => state, trad: () => trad, eq, prices, savePrices: save });
 resize();
 refresh({ room: true });
